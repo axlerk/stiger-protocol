@@ -316,8 +316,8 @@ Stiger then shows nothing, as for any sticker without a message.
   reads it.
 - **Clipboard.** "Copy instead of send" puts the sticker on the pasteboard
   for you to paste. That copy stays on this phone (Universal Clipboard does
-  not relay it) and has no expiry: it sits there until something replaces
-  it, and other apps on the phone can read it. "Paste instead of drag" uses
+  not relay it) and expires after two minutes; until then other apps on the
+  phone can read it. Versions up to 1.0.1 set no expiry. "Paste instead of drag" uses
   Messages' own Copy, which Stiger does not control: that copy can reach
   your other devices through Universal Clipboard† and stays until something
   replaces it. Dragging never touches the pasteboard.
