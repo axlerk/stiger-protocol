@@ -1,889 +1,559 @@
 # Stiger — Threat Model
 
-This document states what Stiger defends against, what it does **not**
-defend against, and the assumptions behind those guarantees. Read it before
-trusting the app with anything that matters.
+**Status:** version 1.0 (build 56), approved by App Review and not yet
+released. The text describes that build and says, in the place where it
+matters, what version 1.0.1 changes. Formats: `open-v2` and `stealth-v4`;
+earlier builds are in §7. Last checked against the code on 2026-11-20.
 
-If you find a gap between this document and the implementation, the
-implementation is wrong — please open an issue.
+This document says what Stiger protects, what it does not, and how we know.
+Read it before you trust the app with anything that matters.
 
-For the byte-for-byte wire format and an independent reference decoder you
-can run yourself, see [`spec/`](spec/README.md).
+If the app does less than this document says, the app is wrong. If the
+document says more than the code or a measurement backs, the document is
+wrong. If a decoder written from the specification disagrees with the app,
+one of the two has a bug. In each case, please tell us (§6).
 
-The body describes the engine as it is in this repository (formats
-`open-v2` and `stealth-v4`, build 56 onward): every send, with a secret or
-without, carries a stream of the same size — at most 2 100 bytes — as the
-syndrome of a syndrome-trellis code, with the changes placed by
-content-adaptive costs and made by ±1 on the blue channel. Earlier builds
-differed in ways that matter to anyone holding files from them; §8
-"History" tells that story once, with dates and build numbers. The
-measurements behind the numbers here are in
-`docs/experiment-steganalysis.md` (cited as "v1 §n"; the engines before
-build 56) and `docs/experiment-steganalysis-v2.md` ("v2 §n"; this engine).
-Where a number was measured on an earlier engine and not repeated on this
-one, the text says so.
+The format, a reference decoder and test vectors are public:
+<https://github.com/axlerk/stiger-protocol>. Every figure this document
+relies on is in the text, with its sample size and date. The record named
+beside it is where the run is written down; the records live in the app's
+source repository, which is private. A dagger (†) marks what we have not
+checked ourselves; §5 lists it all.
 
 ## TL;DR
 
 **English.**
 
-- **Protects:** the content of a short message (AES-256-GCM, key derived from
-  the password by PBKDF2-SHA256, 600 000 iterations) and its length (every
-  send carries a stream of the same size, whatever the message), hidden in
-  the least-significant bits of an ordinary PNG sticker and sent through
-  iMessage.
-- **Does not protect against:** anyone who has the original sticker, who
-  sees that the file was modified; a trained statistical classifier, which
-  finds a send on a drawn emoji almost every time and a send on a library
-  sticker somewhat better than a coin flip, without reading the message
-  (the textbook tests do not flag it, §3); a compromised device, a
-  Keychain extracted by forensic tooling, screenshots or iMessage
-  recompression, which defeat the protection or destroy the hidden message.
-- **Open mode** (no password) is readable by anyone with Stiger. It is not a
-  privacy feature.
-- **No forward secrecy:** a leaked password decrypts every earlier message
-  sent under it.
+- A short text is encrypted and hidden in the least-significant bits of an
+  ordinary PNG sticker, which goes through iMessage as a picture.
+- With a password, nobody reads the message without it (AES-256-GCM, key
+  from the password by PBKDF2-SHA256, 600 000 iterations). The password is
+  the whole defence, so make it a long one.
+- Stiger does not hide that a sticker was changed. Anyone with the original
+  sticker sees it, and a trained detector tells a send on a drawn emoji from
+  an untouched one almost every time, and a send on a library sticker
+  somewhat better than a coin flip. Messages shows which app sent it. What
+  stays hidden is how long an encrypted message is, and which of your
+  stickers hold one and which hold nothing: both are changed the same way.
+- An unlocked phone in someone else's hands gives everything away: saved
+  passwords open the messages, and spyware sees what you see. A password
+  that leaks opens every earlier message sent under it.
+- Without a password (open mode) anyone can read the message, with Stiger or
+  without it. That is for jokes and love notes, not for privacy.
 
 **По-русски.**
 
-- **Защищает:** содержимое короткого сообщения (AES-256-GCM, ключ выводится
-  из пароля через PBKDF2-SHA256, 600 000 итераций) и его длину (каждая
-  отправка несёт поток одного и того же размера, каким бы ни было
-  сообщение), спрятанного в младших битах обычного стикера в формате PNG и
-  отправленного через iMessage.
-- **Не защищает:** тот, у кого есть исходный стикер, видит, что файл
-  изменён; обученный статистический классификатор находит отправку на
-  нарисованном эмодзи почти всегда, а на стикере из каталога — немного
-  лучше, чем подбрасыванием монеты, и сообщения при этом не читает (учебные
-  тесты отправку не отмечают, §3); взломанное устройство, связка ключей
-  Keychain, снятая
-  криминалистическим инструментом, скриншоты и пережатие картинок в
-  iMessage либо обходят защиту, либо уничтожают скрытое сообщение.
-- **Открытый режим** (без пароля) читает любой, у кого есть Stiger. Это не
-  приватность.
-- **Прямой секретности нет:** утёкший пароль расшифровывает все прежние
-  сообщения, отправленные с ним.
-
-## 1. Scope
-
-Stiger hides short messages (≤ 2 KB of user text) inside PNG sticker images
-and ships them through Apple's iMessage as ordinary-looking image
-attachments. "Sticker" here means the carrier's *visual* role (a small
-expressive PNG), not Apple's `MSSticker` API: carriers go out through
-`MSConversation.insertAttachment`, because the sticker pipeline re-encodes
-PNGs to HEIC in transit and would destroy the hidden bits. That is observed
-platform behaviour, not a guarantee; the failure mode is in §3 "iMessage
-transport", the measurements and notes for re-implementers in `README.md`
-→ "Carrier transport".
-
-There are two modes:
-
-- **Open mode** (`open-v2`) — no password set. The carrier is a *public*
-  sticker. The payload is framed by a fixed 9-byte header (`STEG` magic +
-  version + length) at the start of the stream, and the stream is read
-  under a permutation key that is public (`spec/open-v2.md` §1). Anyone
-  with Stiger — or anyone with the spec and its reference decoder — can
-  read it. **Open mode is not a privacy feature.** It exists so the app is
-  useful before the user pays.
-
-- **Stealth mode** (`stealth-v4`) — password set (Pro). The stream is
-  designed to look like uniform random bytes to anyone who does not know
-  the password: all of it is a random salt, a keyed marker and AES-256-GCM
-  ciphertext, and it can only be read out of the image under a
-  password-derived pixel permutation, so there is no plaintext marker, no
-  length field, and no fixed position. *We do not claim the resulting PNG
-  is indistinguishable from an unmodified original:* the engine changes
-  few pixels and prefers textured ones, which lowers detection without the
-  original and does nothing against a comparison with it (§3 "Carrier
-  indistinguishability", §7.1).
-
-**The stream** is what a carrier holds: `S = min(2100, N / 8)` bytes for
-`N` opaque pixels, the same for every mode and every message
-(`spec/lsb-layer.md` §4). It is not written into the pixels bit by bit; the
-receiver computes it as the syndrome of a syndrome-trellis code over the
-blue least-significant bits in permuted order, and the sender picks, among
-the ways to produce that syndrome, one that changes few pixels (§3
-"Trained stegoanalysis classifiers" has what that buys).
-
-A send with no secret at all ("plain") embeds a random stream of the same
-size in the same way, so that nothing about the file says which kind it is
-(§3 "File-size oracle on the wire").
-
-The two modes share the same engine but have **fundamentally different
-threat models**. The rest of this document covers stealth mode unless
-otherwise stated.
-
-## 2. Adversaries we defend against
-
-### A. Passive LSB observer
-Someone who intercepts the PNG (from an iMessage backup, a forwarded file,
-a compromised relay) and runs standard LSB analysis.
-
-**Defense:** the whole stream is either AES-GCM ciphertext or header bytes
-HMAC-derived from the password. Both are computationally indistinguishable
-from uniform random bytes without the password, and without the password's
-permutation key the observer cannot even compute the stream. The engine
-changes a few percent of the opaque pixels, by ±1, which the textbook
-tests for LSB replacement (pairs-of-values chi-square, RS) do not flag. In
-simulation on all 133 library stickers at this stream size, chi-square at
-p ≥ 0.001 and RS at d ≥ 0.25 flag 0–1 of 133 (v2 §5); through the real
-engine on 24 of them, chi-square flags 0 of 24 and RS 1 of 24 (v2 §8″,
-2026-11-09) — the false-positive floor of an untouched channel. Stock
-`zsteg` and `StegExpose` at its default threshold reported no LSB finding
-on the earlier engines, which changed about half of the pixels (§2.C);
-they were not run again on this one.
-
-**Limit:** sticker carriers (flat colour areas, sharp edges) are weak
-cover, and a *trained* classifier still separates a Stiger send from an
-unmodified sticker without the original on some carriers — almost always
-on the drawn emoji. §3 "Trained stegoanalysis classifiers" has the numbers
-and what still holds. Builds through 53 wrote a full plane by replacement,
-which the textbook tests caught on every send (§8 "History").
-
-### B. Reverse engineer with a copy of the .ipa
-Someone disassembles Stiger, reads the protocol, and tries every captured
-sticker against the engine.
-
-**Defense:** Kerckhoffs. We assume the protocol and the binary are public.
-Security reduces to: *can you find the password?*
-
-- Password-derived AES key: PBKDF2-SHA256, 600 000 iterations (the OWASP
-  2024 figure, as recalled; not re-checked here).
-- Password-derived permutation key: same KDF, separate fixed salt.
-- The 4-byte stealth marker is
-  `HMAC-SHA256(K_mac, salt || maskedVersion || maskedReserved)[0..4]`, verified
-  in constant time, so a marker mismatch teaches an attacker nothing but
-  "wrong password." The HMAC covers bytes 20–21 of the header, so the masked
-  version byte and reserved-flags byte are tamper-evident — flipping any bit
-  there makes `parseStealthHeader` return nil.
-- There is no oracle. A wrong password produces a GCM authentication failure;
-  the engine returns `noPayloadFound` either way.
-- The reveal UI extends this ambiguity to the screen. A free user (no Pro,
-  no password to try) sees the same "empty-or-encrypted, decryption needs
-  Pro and a password" status line plus a Get-Pro link on every
-  `noPayloadFound` outcome, truly empty stickers included, so a
-  shoulder-surfer or an examiner of a non-Pro recipient's device cannot
-  use the screen as an oracle for THIS sticker.
-
-The real defense here is **password entropy** (the figures below are
-estimates, not measured). A 6-character password is
-breakable on commodity GPU hardware in hours. A 4-word EFF-diceware
-passphrase (~51 bits) is not currently economically attackable — at
-PBKDF2-600k it requires roughly years of a 100-GPU farm — but "not
-economically attackable today" is not "unbreakable." Below ~40 bits of
-entropy, assume the password will eventually fall to a determined
-attacker.
-
-### C. Generic stego scanner
-Tools that look for known magic bytes (`STEG`, `STG2`, `JPEG comment + base64`,
-PNG `tEXt` chunks, etc).
-
-**Defense:** stealth mode has no magic bytes. (Open mode does: its stream
-starts with a fixed `STEG` header, readable under the public permutation
-key, and this defense does not apply to it — §1 and §2.D.) The first 16
-bytes of the stream are a random salt; the next 4 bytes are an
-HMAC-derived marker that varies per message; bytes 20–21 are XOR-masked
-version and reserved bytes, authenticated by the same HMAC. Two encodings
-of the same message into the same image produce different streams and
-change different pixels (each changed pixel moves by 1 in the blue
-channel; nothing else differs).
-
-**Measured on the earlier engines, not repeated on this one.** On stealth
-carriers `zsteg` (default and `-a`) and default-threshold `StegExpose`
-found no LSB payload. The files the engine sends carry no `tEXt` chunk for
-such a scanner to print, then and now (v1 §1, §2, §10; chunk layout
-re-measured in v2 §1). The beta builds did carry
-one, a size-normalising `Comment` pad that `zsteg` and `exiftool` printed
-on every send; §8 "History".
-
-### D. Forensic chat-log reviewer
-Someone with access to the recipient's (or sender's) Messages history — an
-iCloud Messages backup, an unlocked-device extraction, a `chat.db` dump, an
-iTunes backup parsed with off-the-shelf forensic tooling — who reads the
-chat as a whole and looks for *patterns of behaviour* rather than analysing
-individual PNGs.
-
-**What we deliberately defend (visual mimicry).** At the *rendering* layer
-Stiger carriers aim for "indistinguishable at a glance" from ordinary
-stickers and jumbo emoji: PNG dimensions are tuned so the in-bubble glyph
-matches Apple's native single-emoji jumbo on screen (the size match was
-seen on a 2026-10-08 screenshot, `README.md` "Carrier transport"), the
-emoji carriers are drawn from Apple's own emoji font, and every send (stealth, open, or
-plain) comes out at the same byte size (§3 "File-size oracle on the wire"),
-so an analyst skimming a chat list sees the same shape, size and visual
-rhythm as the surrounding messages.
-
-**What we do NOT defend.** The carrier reaches the recipient as an **image
-attachment**, not as an `MSSticker`. Messages records it with
-`attachment_type = image/png` (or similar `UTI = public.png`) in `chat.db`
-(recalled from the schema, not checked on a dump here),
-and the bubble is the "image bubble" affordance, not the bubble-less
-floating sticker. A reviewer who knows what to look for can therefore
-tell, without opening the PNG, that the user is exchanging *PNG attachments
-positioned where stickers would be more natural* — more visibly when real
-stickers from other contacts sit in the same chat. It also shows on
-screen: a received carrier gets the save button Messages draws next to
-received image attachments, and an old carrier is archived as an
-attachment to be downloaded again from iCloud, while native emoji around
-it keep rendering as text. "Indistinguishable at a glance" therefore holds
-for a recent, sent carrier; not for a received one, nor for an old one.
-The observations, the `MSSticker` format limits that put Stiger in the same
-image-attachment bucket as benign sticker apps, and the "From Stiger"
-long-press finding (that menu is not a one-tap decode oracle) are in
-`README.md` → "Carrier transport", `docs/experiment-sticker-transport.md`
-and `docs/experiment-from-stiger-tap.md`.
-
-This is a **deliberate trade-off**, not an oversight. `MSSticker`
-recompresses to HEIC in transit (verified May 2026, iOS 26 — `README.md`
-"Carrier transport"), which destroys any LSB payload, and the receive-side
-bytes from the sticker pipeline are not addressable to the reveal flow. We
-*cannot* use `MSSticker` and have steganography work at all; the choice is
-"PNG-attachment carrier with this exposure" versus "no product." The
-artifact ("PNG attachment where a sticker would be more natural") appears
-in conversations involving non-Stiger apps too: it is an
-"uses an image-attachment carrier" signature, drawn from a population much
-wider than Stiger.
-
-What still holds when this pattern is noticed, for **stealth** carriers:
-- *Content confidentiality* — the payload is AES-GCM ciphertext as far as a
-  reviewer can tell. They see "this user sends PNGs," not "this PNG hides
-  text."
-- *Sender / recipient unlinking* — the stream of a stealth carrier has
-  no app-specific fingerprint, and it cannot be computed without the
-  password, so an analyst cannot identify Stiger from a single stealth
-  carrier's bits (§2.E for what changes with many carriers, and with the
-  original). The beta builds' pad chunk was **not** covered by this (§8).
-- *Mode opacity* — plain, open and stealth sends carry a stream of the same
-  size, embedded the same way, and come out at about the same byte size
-  (§3 "File-size oracle on the wire"), so the chat-level pattern does not
-  betray which mode is in use. In the beta this did **not** hold at file
-  level (§8).
-
-**Open carriers break the first two.** An open-mode carrier stores its
-payload in plaintext behind the fixed `STEG` header (`spec/open-v2.md` §2),
-and the key of its permutation is public, so any tool that implements the
-published format reads the message and learns that Stiger was used. (A
-generic LSB reader such as stock `zsteg` reads bits in pixel order and
-does not compute a syndrome, so it should not find it — inferred from the
-format, not measured, and a tooling accident, not a defence.) One open
-carrier in a chat also puts the other image attachments in that chat under
-suspicion: a stealth carrier next to a known Stiger carrier is attributable
-by association, even though it carries no fingerprint of its own
-(`docs/release-1.0.md`, "Post-1.0 security design backlog" §2).
-
-Users whose recipients' devices may be examined by parties with
-chat-database access should assume this signature is detectable and decide
-accordingly.
-
-### E. Corpus stego analysis
-An adversary collects many Stiger stickers and runs structural diffs against
-the originals (which they may also have, since most stickers are public
-emoji).
-
-**Defense (partial):** length-hiding. Every send, plain and open included,
-is padded to the same stream of 2 100 bytes — the 2 KB message limit plus
-overhead — or to the carrier's whole capacity when that is smaller. So
-every send of a given image carries the same amount and changes about the
-same number of pixels: the count does not leak the message length, which
-the app caps at 2 KB, nor the mode.
-
-**Limit:** the changes are still there. A send changes a few percent of
-the opaque pixels (3.5 % on average over our 133 stickers in simulation at
-this stream size, v2 §5; a real syndrome-trellis code makes 11–18 % more
-changes than the simulation, v2 §7) and up to half of them on the smallest
-carriers,
-against none for an unmodified PNG of the same source. Detection of "this
-file was modified" is certain by diff against the original, and feasible
-without it for a trained classifier on some carriers (§3 "Trained
-stegoanalysis classifiers").
-
-## 3. Adversaries we do NOT defend against
-
-The following are out of scope. If your threat model includes any of these,
-Stiger is the wrong tool.
-
-### Compromised endpoint
-- Malware on the sender's or recipient's iOS device. We have no defense
-  against a keylogger, screen recorder, or anything reading the unlocked
-  Keychain.
-- Jailbroken devices.
-- Note on iCloud Keychain: our password uses
-  `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, which physically
-  prevents iCloud Keychain sync of *our* item. The user cannot enable sync
-  for it. Other Keychain items added by other apps are out of our control.
-
-### Coercion
-- Someone who can force you to unlock the phone or give up the password.
-  The app has no plausible-deniability mode and no duress password.
-
-### Side channels
-- Shoulder surfing while typing the secret or the password.
-- Anyone reading the system clipboard while a sticker is being copied (the
-  "ghost mode" copies-instead-of-inserts feature trades metadata for
-  clipboard exposure — the explicit tradeoff documented in
-  `ParanoiaGuideView`). iOS 14+ shows a banner whenever any app reads the
-  clipboard (recalled, not verified here), so silent snooping by another
-  foreground app is detectable by the user — an OS-level mitigation, not
-  Stiger's. The clipboard write
-  itself is `localOnly`, so the bytes never propagate via Universal
-  Clipboard to the user's other Apple-ID-paired devices (§3 "Universal
-  Clipboard relay").
-- Reading by paste (Settings → "Paste instead of drag", on by default below
-  iOS 18, where the drag cannot land: `docs/experiment-ios16-read-fallback.md`).
-  The received carrier reaches the clipboard through Messages' own Copy,
-  which Stiger does not control: the write is not `localOnly`, so the
-  carrier may be relayed by Universal Clipboard to the user's other devices,
-  and it stays on the clipboard until something else replaces it. The
-  `localOnly` guarantee covers the send side only. The drag path never
-  touches the clipboard.
-- Third-party keyboards with Full Access (Gboard, SwiftKey, etc.) run in
-  their own processes and can phone home with every keystroke entered into
-  the secret-input text view. Stiger cannot enforce a system-keyboard
-  restriction from inside an iMessage extension; users at risk should
-  disable Full Access keyboards in iOS Settings before composing secrets.
-  Password fields use `isSecureTextEntry`, so iOS forces the system
-  keyboard there — only the open secret input is exposed.
-- Screenshots of the compose UI sitting in the recents stack.
-- Apple Maps sees the map areas Stiger shows, from the device's IP: a map
-  preview on reveal (rendered without a tap) and the location picker's tiles
-  and place search on send. For a secret that *is* a place, the area Apple
-  sees is most of what the secret says; the detail and the decision are in
-  §7.9.
-
-### Metadata about the conversation
-- iMessage routing metadata (who sent what to whom, when).
-- The fact that two people are exchanging Stiger stickers at all.
-- Timing analysis on message exchange.
-
-### iMessage transport
-- iMessage may recompress or transcode images on some paths (group chats,
-  cross-platform forwarding, "save to Photos" then re-share). LSB
-  steganography does **not** survive lossy recompression. If the carrier is
-  recompressed, the payload is gone — both modes fail closed (decoder
-  returns `noPayloadFound`), so this is a reliability issue, not a
-  confidentiality one.
-- Screenshots of stickers do not preserve LSBs and are not valid carriers.
-- **Measured once (2026-10-10, n = 2 carriers, one stealth and one open).**
-  Sent from an iPhone 15 Pro Max on iOS 26.6.2 to an iPhone 15 Pro on
-  iOS 27.0.1 in a one-to-one chat, the sent and the received file were
-  byte-identical (same SHA-256, 477 083 bytes) and both decoded. The "sent"
-  copy is what Messages exports, not what the extension handed to
-  `insertAttachment`; Low Quality Image Mode and Messages in iCloud were not
-  recorded. Still observed platform behaviour, not a guarantee
-  (`docs/experiment-steganalysis.md` §4).
-
-### Carrier indistinguishability vs the original PNG
-Stealth mode hides *content* and *length*, not *the fact that the image
-was modified*. An adversary who has the unmodified source PNG and the
-suspected carrier can compute the diff and conclude "this PNG was
-processed by some embedding tool": the changed pixels are there, each off
-by one in the blue channel. They cannot recover the message or tell a
-secret send from a plain one. The originals are easy to come by for our
-own carriers: the library stickers ship in the app, and the drawn emoji
-are rendered from the system font, so anyone with the app can rebuild them
-(assumed reproducible across devices on the same iOS; not tested across
-iOS versions, v2 "Not done").
-
-Adaptive embedding does **not** defend against this. It decides *where*
-the changes go (into texture) and how few there are, which is what lowers
-detection *without* the original (next section); a diff sees them
-wherever they are. Nothing short of leaving the image untouched defeats a
-comparison with the original, and that is not in scope.
-
-### Trained stegoanalysis classifiers
-We do not defend against modern statistical or ML-based stegoanalysis
-(SPAM, SRM, SRNet, ZhuNet, Yedroudj-Net, and successors). These tools do
-not need the original source image — the detection rests on statistical
-features of the suspect carrier alone. What the engine does is make that
-harder on carriers with texture: it embeds a short fixed-size stream
-instead of filling the carrier, uses a syndrome-trellis code so that few
-pixels change, and places the changes by a content-adaptive cost (HILL).
-Commercial forensic suites and well-funded examiners have stronger
-detectors than the ones we ran.
-
-**Measured, with two small detectors** (a research-grade one was not run).
-With a fixed 2 KB stream embedded by syndrome coding with content-adaptive
-(HILL) costs, a SPAM model trained on library stickers separates a send
-from an untouched carrier at whole-image AUC 0.54–0.61 on the 103 library
-stickers (three seeds; simulated embedding with a real syndrome-trellis
-code, v2 §7; a reduced spatial rich model reads 0.55–0.56) and close to
-that on a bounded run of the real engine itself (textured library stickers
-at chance, 0.53; the eight flattest and most saturated ones at 0.67–0.70;
-24 stickers, one seed, v2 §8″). **On the drawn emoji — small, flat, and
-the only carriers that do not look like Stiger's own art — it is
-0.99–1.00: essentially certain.** We ship them as stealth carriers anyway:
-a library sticker is recognisable on sight as ours, so restricting stealth
-to the library would remove exactly the carriers that do not announce the
-app, for a detector that already needs to suspect Stiger and have trained
-on Stiger-like images. A stealth send on a drawn emoji should be treated
-as detectable by that adversary; a stealth send on a library sticker, for
-the same adversary, as roughly a coin flip to somewhat worse on the
-flattest art. Plain against stealth, both sent through the engine, is
-alike by construction (every send embeds a stream of the same size the
-same way) and was at chance for these detectors on the previous engine
-(v1 §12): the detector sees "a Stiger send", not "a secret".
-
-What these figures are not. They are for small detectors trained on a few
-thousand patches of 133 flat illustrations; a detector trained on far more
-Stiger-like images, or one with the original image, does better, and
-content-adaptive schemes are what modern detectors are built against. The
-corpus is our own stickers: imported packs, user stickers and photos were
-not measured. Aletheia's pretrained ±1 models scored the flat stickers at
-chance on the earlier engines (AUC 0.500–0.512) — a cross-source mismatch
-(photo-trained models on flat art), not a property of the design, so it is
-no cover. "Not detected" by these detectors is not "safe" (v1 §11, §12; v2
-"Scope", "Recommendation"). Before build 56 the engine filled the whole
-carrier, and the same SPAM model read every send at 0.995 (§8 "History").
-
-What still holds when "this carrier was modified" is detected:
-- *Content confidentiality* — AES-256-GCM ciphertext is not recoverable
-  without the password.
-- *Stiger-specific identification from the bits* — a stealth stream has no
-  magic bytes and no fixed headers, and cannot be computed without the
-  password. (The carrier's look, the app on the phone and an open carrier
-  in the same chat can identify Stiger; §2.D.)
-- *Payload length* — hidden within the 2 KB message limit by the
-  fixed-size stream.
-- *Which sends carry a secret* — plain, open and stealth sends are embedded
-  alike and look alike on the wire (§3 "File-size oracle on the wire").
-
-What is lost: the deniability claim "this PNG carries nothing", wherever
-the detector works — on the drawn emoji, on flat art, against anyone with
-the original — and it is lost for every Stiger send, not only the secret
-ones. Anyone whose safety depends on it should assume this detection is
-feasible and plan their use accordingly.
-
-### File-size oracle on the wire
-**Defense: uniform cover.** Every PNG sent through the iMessage extension —
-stealth, open and plain (no-secret) — carries a stream of the same size,
-embedded by the same code with the same costs. A plain send embeds random
-bytes under a fresh random key (`ImageStegoEngine.coverImage`); an open
-send embeds its 9-byte header and payload, then random fill, under the
-public key; a stealth send embeds salt, marker and AES-GCM block under the
-password's key (`spec/lsb-layer.md` §7). Only the blue channel of opaque
-pixels changes, by at most 1, and about as many pixels change in each
-mode. The three therefore compress alike and come out at about the same
-byte size **without any padding**.
-
-Measured. On the previous engine (a full random plane), 133 library
-stickers through the real engine: stealth against plain bytes median
-1.0000, p10–p90 0.9992–1.0008, and the chunk layout identical across the
-three modes (v2 §1). On this engine the same comparison on the library has
-not been repeated; on synthetic carriers (2026-11-10, 40 sends per mode,
-recorded in commit `eb32933`) the per-mode median sizes agree within
-0.25 % on a 256 × 256 gradient, where a single send varies by about 1.2 %
-around the median, and everything lies within 0.4 % at 512 × 512. A send
-is now about 1 % larger than the untouched raster (simulated, v2 §5)
-rather than 7.6 % (measured on the full plane, v2 §1). So:
-
-- A network observer or anyone holding the chat history cannot tell, by
-  byte count alone, whether a sticker carries a secret: the spread between
-  modes is inside the spread between two sends of one mode.
-- No pad chunk exists, so there is no pad length or pad share to leak the
-  mode and no `Comment` chunk for stock tooling to flag.
-- The send-size cache of the beta builds is gone; `SharedDefaults` deletes
-  what they left in the App Group defaults at the next launch.
-
-The beta builds padded instead, and the pad gave the mode away; §8
-"History".
-
-**Out of scope for this defense:** a trained classifier that flags Stiger
-sends flags plain ones too (§3 "Trained stegoanalysis classifiers");
-detection by diff against a known original (§3 "Carrier
-indistinguishability").
-
-### Cryptanalysis of AES-GCM, PBKDF2, HMAC-SHA256, HKDF-SHA256
-We assume the underlying primitives are sound.
-
-### Note: PNG metadata stripping (positive guarantee)
-This is not an adversary we defend against — it is a contract we keep. All
-outgoing carriers (built-in stickers, custom imports from Photos /
-clipboard, Telegram-pack imports) are re-rendered through
-`UIGraphicsImageRenderer` and re-encoded with `pngData()`. This pipeline
-does **not** carry through EXIF, GPS coordinates, camera make/model,
-authoring tool, original timestamps, or any other PNG/JPEG metadata from
-the user's source file. Any metadata in an outgoing PNG is generated by the
-system image encoder (`UIGraphicsImageRenderer` / `pngData()`). A user
-importing a beach photo as a custom sticker does not leak the photo's GPS
-to chat recipients.
-
-### Note: Universal Clipboard relay (clipboard-send mode, positive guarantee)
-The Settings → "Copy instead of send" mode (Pro) writes the rendered PNG to
-the device pasteboard so the user pastes manually into Messages — used to
-suppress the "From Stiger" attribution iMessage shows under
-extension-inserted stickers. iOS Universal Clipboard would by default
-mirror `UIPasteboard.general` to every device on the same Apple ID over
-iCloud. Stiger opts out via `UIPasteboard.setItems(_:options:)` with
-`.localOnly: true` (`SecretInputViewController.writePNGToLocalPasteboard`),
-so neither the PNG bytes nor the metadata fact *"this user has a Stiger
-sticker on their clipboard right now"* leave the originating device through
-the iCloud channel. Local paste behaviour on the same device is unaffected.
-
-**Out of scope:** a third-party clipboard manager on the same device that
-scrapes pasteboard contents; another application on the *same* device
-under the *same* user reading `UIPasteboard.general` immediately after the
-write. These are device-local threats addressed by the same biometric and
-OS-level protections that apply to any data touching the system
-pasteboard, not by Stiger specifically.
-
-## 4. Guarantees per mode
-
-|                                          | Open mode | Stealth v4 |
-|------------------------------------------|-----------|------------|
-| Confidentiality of message content       | ❌ none   | ✅ AES-256-GCM |
-| Authenticity of message content          | ❌ none   | ✅ GCM tag |
-| Hides message length                     | ❌ the header states it | ✅ fixed-size stream, within the 2 KB limit |
-| Hides Stiger-specific markers (magic / headers)  | ❌ `STEG` magic, readable under the public key | ✅ no magic, no fixed bytes |
-| Hides "this PNG was modified", without the original | ❌        | ❌ a trained classifier finds a drawn emoji almost always and a library sticker at about a coin flip (small detectors, measured); the textbook chi-square/RS do not — see §3 / §7.1 |
-| Hides PNG file size on the wire          | ✅ same stream in every mode (uniform cover) | ✅ same stream in every mode (uniform cover) |
-| Hides stealth vs plain from size, chunk lengths and pixel statistics | — | ✅ (the beta builds leaked it, §8) — see §3 / §7.7 / §7.10 |
-| Hides "was this PNG modified?" from someone with the original | ❌        | ❌ (out of scope) |
-| Survives iMessage lossy recompression    | ❌        | ❌ |
-| Survives screenshot                      | ❌        | ❌ |
-| Survives device compromise               | ❌        | ❌ |
-
-### When the stealth-mode guarantees apply
-
-The "Stealth v4" column applies only when an outgoing send actually takes
-the stealth code path. Three independent values decide that: the chat's
-password, the user's encryption toggle and the Pro entitlement. They can
-disagree, and Stiger composes them into a typed `EncryptionState` with one
-rule: **only `.ready` (Pro, encryption on, a password for this chat) sends
-stealth; every other state sends open, and the composer says so** — a
-labelled "Send unencrypted" button, a banner, or a one-shot confirmation
-dialog for a user whose Pro has lapsed with a password still saved.
-Nothing auto-mutates one value to "fix" another. The state table, why the
-states exist, the Pro-gate invariant (a saved password implies Pro) and
-what happens when Pro lapses and returns are in `docs/encryption-state.md`
-and the doc-comment of `StigerCore/EncryptionState.swift`.
-
-**Saved passwords.** There is no single "own" password and no "contact's
-password". Each chat has its own: the user decides on every send and every
-typed reveal whether to keep it ("Save for this chat", which remembers the
-last choice). Kept passwords live in one Keychain item (`*ThisDeviceOnly`),
-together with which chat each is for. A chat is identified by the set of
-remote participant UUIDs Messages gives the extension — device-local values
-with no names or handles in them. **They are replaced when the app is
-installed again over itself** (measured on iOS 27.2 and 26.7.2 with
-developer installs, 2026-11-02) **but kept across a TestFlight update**
-(iOS 27.2, build 51 to 52, 2026-11-03; an App Store update is assumed to
-behave the same, not measured; `docs/experiment-participant-ids.md`), so
-the chat binding is a hint, not a key: a reveal tries the chat's password
-first and then up to seven other saved ones, and a saved password that
-opens a message is bound to the chat again. What this costs and buys, for
-someone holding the phone, is in §7 item 5. The beta builds had one "own"
-and one "contact's" password instead (§8 "History").
-
-## 5. Trust assumptions
-
-- The user's password is high entropy and not reused from a leaked corpus.
-  *Currently not enforced by the UI* — there is no entropy meter and no
-  minimum-strength gate; users can save `123456` and the engine will accept
-  it. Adding a strength meter and a minimum-entropy floor in the password
-  input is on the roadmap.
-- The user shares the password through a channel Stiger does not see
-  (in-person, Signal, paper).
-- iOS Keychain on a non-jailbroken device is treated as confidential storage.
-- Apple's CryptoKit and CommonCrypto implementations of AES-GCM, HMAC-SHA256,
-  HKDF, and PBKDF2 are correct.
-- `SecRandomCopyBytes` is a CSPRNG.
-
-## 6. How to verify
-
-The wire format is specified in [`spec/`](spec/README.md), with reference
-decoders in Python and TypeScript and test vectors. The implementation is
-about 1 600 lines of Swift split across:
-
-- `StigerCore/StegoMarker.swift` — header framing and HKDF/HMAC derivations
-- `StigerCore/ImageStegoEngine.swift` — pixel read/write, permutation,
-  stream assembly
-- `StigerCore/STC.swift` — the syndrome-trellis code (syndrome for the
-  decoder, Viterbi search for the encoder)
-- `StigerCore/HILLCost.swift` — the content-adaptive cost of changing a
-  pixel (encoder only; a decoder never needs it)
-- `StigerCore/AESHelper.swift` — AES-GCM and PBKDF2 wrappers
-- `StigerCore/StegoSendPipeline.swift` — single send entry point (encode, or
-  the random-stream cover for a plain send)
-
-A decoder in any language can be written against `spec/` without reading
-the Swift source. If you write one and your decoder disagrees with Stiger
-on a test vector, the spec is wrong — please report it.
-
-Tests in `StigerTests/` cover header roundtrips, wrong-password rejection,
-length-hiding (the number of changed pixels does not follow the message
-length), damaged carriers, the absence of plaintext fingerprints in
-stealth headers, the code against the Python reference bit for bit, and
-end-to-end encode/decode through the engine and the committed vectors.
-
-## 7. Known weaknesses (acknowledged, not fixed)
-
-1. **The modification is detectable to statistical stegoanalysis on some
-   carriers, and to anyone with the original on all of them.** The engine
-   already embeds at a low rate with a syndrome-trellis code and
-   content-adaptive costs; what is left is measured in §3 "Trained
-   stegoanalysis classifiers": the drawn emoji are found almost always,
-   the flattest library stickers more often than not, the rest at about a
-   coin flip, by small detectors. Not done: a research-grade detector
-   trained on Stiger-like images (SRNet class), carriers outside our own
-   library, other cost functions (S-UNIWARD, MiPOD), a searched code
-   matrix. Gating the drawn emoji out of stealth mode was weighed and not
-   taken (§3). The textbook chi-square/RS do not flag a send.
-
-2. **Password lives in iOS Keychain.**
-
-   *What protects it:* `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`
-   means the item is excluded from device backups and never synced via
-   iCloud Keychain — it stays only on the device where it was created.
-   Items are scoped to our bundle ID, so another App Store app cannot read
-   them. On a fresh install of Stiger we wipe any leftover items from a
-   previous install (`SharedDefaults.wipeKeychainOnFreshInstallIfNeeded`).
-
-   *What does not protect it:* iOS does **not** purge Keychain items when
-   an app is deleted (Apple briefly tried this in iOS 10.3 beta and rolled
-   it back; no entitlement, Info.plist key, or accessibility constant
-   changes this — recalled, not verified here). If the user deletes Stiger and never reinstalls, the
-   password sits in Keychain indefinitely until a factory reset or another
-   fresh install of Stiger triggers our wipe. On a non-jailbroken device
-   with no forensic tools, no other process can read it; on a jailbroken
-   device or under forensic acquisition (Cellebrite, GrayKey) against an
-   AFU device, the item is reachable (recalled, not measured).
-
-   *Open mitigations not yet implemented:* `kSecAttrAccessControl` with
-   `.userPresence` to require Face ID / passcode on every read (closes
-   Cellebrite-AFU acquisition; costs UX friction on every decode);
-   auto-forget after N days of inactivity (closes long-tail residue; costs
-   lost access to old chats if the user has not memorised the password).
-   *Implemented in 1.0:* Forget in Settings → Saved Passwords, one or all,
-   and on the reveal screen after a typed password opened a message.
-
-3. **Open mode exists in the same UI as stealth mode.** A user who forgets
-   to set a password sends a publicly readable message. Mitigated by
-   explicit in-flow copy: the compose banner, the receive label, the intro
-   flow, and the paranoia guide all state that public-mode messages are
-   readable by anyone with Stiger. The risk is not zero — a user can still
-   ignore the banner — but there is no UI surface left that misleadingly
-   implies privacy.
-
-4. **No forward secrecy.** A password leak retroactively decrypts every
-   sticker ever sent under that password. *Operational mitigation:*
-   forgetting the password (Settings → Saved Passwords, or Forget on the
-   reveal screen) removes it from the Keychain; if no copy exists
-   elsewhere, prior captures become permanently undecryptable. Useful only
-   when invoked *before* compromise — once an attacker has a Keychain dump,
-   the wipe comes too late.
-
-   Toggling encryption *off* does **not** wipe the saved passwords; pausing
-   encryption and forgetting a credential are two intents with two
-   affordances (`docs/encryption-state.md`, "Why the ceremony"). Wiping on
-   toggle-off gave no extra security: a Keychain dump still recovers the
-   wiped value if it happens before the deletion is sealed, and the
-   biometric protection on the extension and Settings is the real gate
-   against on-device reads.
-
-5. **Per-chat passwords, distributed by hand.** Each chat has its own
-   password, so one leaked or coerced password opens one chat, not every
-   correspondent's (with one shared password it opened them all, and it
-   spread from contact to contact). Distribution is still manual: in
-   person through QR pairing (which agrees a new 128-bit password every
-   time) or through a channel the user trusts. What it does not change,
-   and what it adds:
-   - Someone holding the unlocked phone, with the Face ID lock off (the
-     default) or knowing the passcode, opens with one drag every chat
-     whose password is saved — now possibly several. "Save for this chat"
-     off keeps a password out of the phone; the cost is typing it on
-     every reveal.
-   - The saved list is on-device metadata: how many passwords, when each
-     was saved, and any name the user gave it ("Lawyer"). A name is
-     optional: when a new password would be saved, a popup asks whether to
-     keep it, with an empty "Name (optional)" field ("Don't save" keeps
-     nothing and turns "Save for this chat" off), and a password can be
-     named later in Settings. The list sits behind the Face ID lock with
-     the rest of Settings, which falls back to the passcode.
-   - Stiger cannot show which chat a password belongs to (Messages gives
-     no names), and the binding is lost on reinstall (§4 "Saved
-     passwords"); a reveal then tries up to eight saved passwords, one
-     PBKDF2 run each.
-
-6. **PBKDF2, not Argon2id.** PBKDF2-SHA256 at 600 000 iterations is
-   OWASP-recommended and ships in CommonCrypto, which offers no other
-   password KDF (CryptoKit has none either; checked against the iOS 27.2
-   SDK, 2026-11-10). Argon2id would be more memory-hard against GPU farms.
-   An earlier version of this item ruled it out by memory: it said the
-   iMessage extension runs under a ~120 MB cap. That figure was an
-   assumption and does not hold where it was measured: a Messages
-   extension has 700 MB on an iPhone 12 mini and 800 MB on an iPhone 15
-   Pro (measured for Stecho, 2026-11-05; not measured for Stiger's own
-   extension or on older phones). Memory is therefore not what decides
-   this. What does: a third-party crypto dependency in the app, in both
-   reference decoders and in the site's in-browser decoder; another
-   wire-format version; and the time of a reveal, which runs the KDF up to
-   twice per password tried (the permutation key of a saved password is
-   cached) and may try eight. How much Argon2id would slow an
-   attacker at parameters a phone can afford has not been measured. On
-   those costs the trade is not currently favourable. Preferred path is to
-   attack the root cause — weak passwords — via a strength meter and
-   minimum-entropy gate in the password input UI (on the roadmap). Argon2id
-   is revisited if decode ever moves out of the extension or if we observe
-   real evidence of offline brute-force in the wild.
-
-7. **The beta's pad chunk was visible to file-level forensics, and its
-   length gave the mode away** (TestFlight builds through 48; removed before
-   the public 1.0). An earlier version of this item said the chunk reveals
-   neither the tool nor whether a secret is present; the second half is
-   false, the first is untested. The numbers, and why padding differently
-   could not fix it, are in §8 "History". Files from the beta are still in
-   recipients' chats.
-
-8. **Cross-user overlap on shared imports.** If many Stiger users import
-   the same Telegram pack (or the same publicly distributed image set),
-   their post-import PNG pixels are identical — our import pipeline runs
-   the same rasterization on the same source. An adversary collecting
-   Stiger stickers across users could in principle correlate carriers
-   across senders. This is a corpus-level signal, not a per-sticker leak;
-   every send changes its own random choice of pixels, but the rest still match
-   across users, and the residual risk is very narrow and not addressed.
-   Importing from the public pack does **not** make
-   LSB-detection-with-original easier: our import re-encodes the source
-   `.webp` through `UIGraphicsImageRenderer`, so the post-import PNG is no
-   longer pixel-identical to the original Telegram file before any LSB
-   modification.
-
-9. **Map previews reach Apple Maps without a tap.** MapKit is not offline.
-   When a revealed secret carries coordinates — an attached location
-   (`geo:`) or a map link with coordinates in it — the reveal screen renders
-   a map preview with `MKMapSnapshotter` right away, without a tap, so
-   Apple's map servers receive the region around the decrypted coordinates,
-   from the recipient's IP, at the moment of reading. On the sending side
-   the location picker loads tiles for whatever region is on screen, and
-   place search sends the typed query through `MKLocalSearchCompleter` /
-   `MKLocalSearch`. Stiger itself sends the coordinates nowhere. A
-   tap-to-load preview would close this; it was weighed on 2026-09-29 and
-   not taken. What leaks is the recipient's IP and the approximate area, to
-   Apple only — for a location secret, that area is the substance of the
-   secret. To keep a place away from Apple entirely, send it as plain text
-   rather than as an attached location or a map link.
-
-10. **Every send is marked, so that no send stands out.** Uniform cover
-    gives plain and open sends a random stream of the same size as a
-    stealth send's, embedded the same way, so an observer cannot tell
-    *which* sends carry a secret (§3 "File-size oracle on the wire"; §3
-    "Trained stegoanalysis classifiers"). The price: "this PNG carries nothing" is
-    lost for every Stiger send, not only the secret ones; a plain send of a
-    sticker too large for the engine now fails like a secret one does (the
-    beta's plain path had no size cap), which the ingress policy should
-    make unreachable; open sends still carry `STEG`; and during a rollout
-    the old clients' sends form a visible version cohort in the files —
-    padded ones (beta), then full planes written by replacement (builds
-    49–53) and by ±1 matching (builds 54–55), §8 "History".
-
-## 8. History
-
-Dated changes to the engine that a reader of old files, or of old copies of
-this document, needs. Each entry says what the engine did, what that
-leaked, and when it changed. Measurements: `docs/experiment-steganalysis.md`.
-
-**TestFlight beta, builds through 48 (until 2026-10-14): size padding, LSB
-replacement, two passwords.** A plain send left the sticker's LSBs as they
-were; a stealth send overwrote the whole blue LSB plane by replacement
-(`(B & 0xFE) | bit`). To hide the resulting size difference, every send was
-padded to a per-image target (`max(plain, stealth probe) + margin +
-jitter`, cached in the App Group `UserDefaults`) by inserting a `tEXt`
-`Comment` chunk of random printable ASCII before `IEND`. That equalised
-total sizes (identical for 133/133 stickers) but not the chunks that make
-them up, and it leaked the mode three ways (measured 2026-10-10 on the beta
-pipeline, §5, §6, §8, §11):
-
-- *The pad's share of the file.* A stealth PNG compresses worse than a
-  plain one, so the pad that tops it up is shorter — a median 4.9 % of the
-  file for stealth against 10.7 % for plain and open, shorter for stealth
-  on 133/133 stickers. One threshold on that share separated stealth from
-  plain/open with 99.2 % balanced accuracy from chunk lengths alone,
-  without decoding pixels or having the original. The share is a symptom
-  of the stealth file's lower compressibility, which the LSB tests see
-  anyway, so sizing the pad differently could not remove it (sizing from
-  the plain PNG would make stealth files exceed the target and the padder
-  would no-op).
-- *The pad itself.* A `Comment` of 2.4–79 KB (1 KB or more on every one of
-  the 133 stickers), where a survey of 28 653 PNGs in system and
-  application directories found no `Comment` over 1 KB (that population is
-  OS resources, not photos or other apps' stickers). It was the one PNG
-  feature stock tooling flagged: `zsteg` printed it on all 201 sampled
-  sends from the real pipeline (67 each of stealth, open and plain) and on
-  both delivered iMessage files, while reporting nothing in the LSB plane
-  of any of them; `exiftool` prints it as a `Comment` tag with the warning
-  "Text/EXIF chunk(s) found after PNG IDAT" on both delivered files
-  (`pngcheck` and `binwalk` report nothing unusual). Whether file-level
-  tooling can attribute a send to Stiger from it was never tested.
-- *The LSB statistics.* With plain sends untouched and stealth sends
-  overwritten, the textbook tests told them apart outright (next entry),
-  and two small ML detectors (SPAM features with logistic regression or
-  gradient boosting; a small CNN; a few thousand patches of the 133
-  stickers, tested on stickers they had not seen) told beta plain from
-  stealth at 98–99 % per sticker.
-
-The beta's `SendSizeNormalizer` also persisted, for every image sent
-through the extension — plain sends included — `SHA-256(pixels) → target
-size` plus a per-install random seed in the App Group `UserDefaults`: a
-record on the phone of which images were sent through Stiger. Release 1.0
-deletes those keys at first launch (`SharedDefaults`, covered by a unit
-test); that removes them from the defaults store and does not promise the
-old bytes are gone from flash. The beta also had one "own" password for
-every send and one "contact's" password tried first on reveal; release 1.0
-replaced them with a saved password per chat (§4, `docs/chat-passwords.md`).
-
-**Release 1.0, build 49 onward (first submitted 2026-10-14): uniform cover,
-no pad, still replacement.** Every send, plain and open included, gets a
-random blue-LSB plane, so sizes agree without padding (§3 "File-size oracle
-on the wire" has the numbers) and the files are about 5 % smaller than the
-beta's padded sends; the reference decoders still read the sends (Python
-40/40, TypeScript 152/152 checked). The plane was written by replacement,
-which equalises the (2k, 2k+1) value pairs, so the textbook tests flagged
-every send with no training and no original: pairs-of-values chi-square at
-p ≥ 0.001 flagged 133/133 stealth sends with 0/133 false positives among
-the beta's plain and open sends, and under uniform cover 133/133 of plain,
-open and stealth alike; RS at d ≥ 0.25 flagged 118–120 of 133. The same
-tests on the delivered iMessage files gave p = 0.926 / RS d = 0.364 for
-stealth against p = 0 / d = −0.003 for open. The cause is the full-capacity
-fill: in a pixel simulation chi-square flagged nothing at 1.4–15 % fill,
-and RS flagged nothing for ±1 LSB matching at any size tried — the
-length-hiding design bought its property at this price. The same
-chi-square rule flagged 19 of 4 043 ordinary PNGs found in system and
-application directories (0.47 %, mostly noisy textures) — UI assets, not
-photos or other apps' stickers, so a floor and not an estimate for a real
-chat (§3, §4, §5, §7, §9, §10). Build 53, submitted 2026-11-03, is the last
-with this engine.
-
-**±1 LSB matching (measured and implemented 2026-11-04, in the first build
-after 53).** The engine reaches the same bit without equalising the value
-pairs: the textbook tests fall to the untouched-channel floor (§2.A), the
-trained detectors are unchanged (§3), plain versus stealth stays at chance,
-and the size property of uniform cover survives. Cost: about 2 % more bytes
-per send (median +1.9 %). No wire-format change — `spec/lsb-layer.md` gained
-an encoder note only, the decoders are untouched (the Python reference
-reads 133/133 open and 133/133 stealth matched sends; the TypeScript one
-266/266) and the four committed test vectors still pass (§12). Old clients'
-replacement sends form a visible cohort during the rollout, as the padded
-ones did.
-
-**Fixed-size stream over a syndrome-trellis code: `open-v2` and
-`stealth-v4` (2026-11-08, build 56 onward).** Until then every send filled
-the whole capacity of the carrier, one bit per opaque pixel, so about half
-of the opaque pixels changed and a SPAM model trained on library stickers
-told a send from an untouched carrier at whole-image AUC 0.995 (a reduced
-rich model at 0.997–1.000; v1 §12). Since the app never accepted more than
-2 KB of message, the stream is now 2 100 bytes on every send (or the whole
-capacity of a smaller carrier), carried as the syndrome of a
-syndrome-trellis code over the permuted blue LSBs, with the changes placed
-by HILL costs. Length hiding and the likeness of plain, open and stealth
-sends are kept; no carrier lost capacity. On the library stickers the same
-detector reads 0.54–0.61; on the drawn emoji nothing changed (0.99–1.00),
-because a 2 KB stream is most or all of what they hold (§3 "Trained
-stegoanalysis classifiers"; v2 §5, §7, §8″). An encode takes 0.55 s and a
-decode 0.14 s on an iPhone 12 mini (Release build, one sticker of 166 911
-opaque pixels, 2026-11-09, v2 §8⁗).
-
-This is a wire-format change with no compatibility period: `open-v1` and
-`stealth-v3` never reached a release, and builds from 56 on do not read
-them. A sticker made by a TestFlight build through 55 does not open in a
-later build, and the reverse; it reads as a sticker with nothing in it.
-The full planes of builds 49–55 remain a visible cohort in old chats.
+- Короткий текст шифруется и прячется в младших битах обычного PNG-стикера,
+  который уходит через iMessage как картинка.
+- С паролем сообщение без него не прочитать (AES-256-GCM; ключ получается из
+  пароля через PBKDF2-SHA256, 600 000 итераций). Вся защита — в пароле, так
+  что выбирай длинный.
+- Stiger не скрывает, что стикер изменён. Это видит любой, у кого есть
+  исходный стикер. Обученный детектор почти всегда замечает изменение на
+  нарисованном эмодзи, а на стикере из каталога справляется немногим лучше,
+  чем если бы гадал. «Сообщения» показывают, каким приложением стикер
+  отправлен. Скрыто другое: длина зашифрованного сообщения и то, в каких
+  стикерах оно есть, а в каких нет ничего. Стикер меняется одинаково в обоих
+  случаях.
+- Разблокированный телефон в чужих руках ничего не скрывает: сохранённые
+  пароли открывают сообщения, а шпионская программа видит то же, что и ты.
+  Если пароль утёк, им откроются и все сообщения, отправленные с ним раньше.
+- Без пароля (открытый режим) сообщение прочтёт кто угодно, со Stiger или
+  без него. Такой режим — для шуток и любовных записок; для защиты переписки
+  он не годится.
+
+## 1. What Stiger does
+
+Stiger hides a short text (up to 2 KB) in a PNG sticker and sends it through
+iMessage. The recipient drags the sticker into Stiger, or copies and pastes
+it there, and reads the text. "Sticker" is how the picture looks, not
+Apple's sticker API: the carrier goes out as an image attachment, because
+Apple's sticker pipeline re-encodes pictures and would destroy the hidden
+bits (§3.3, §3.4).
+
+A carrier is a sticker from the app's library, an emoji drawn from Apple's
+emoji font, or a picture or sticker pack you import.
+
+**Every send carries the same amount.** A carrier holds a stream of 2 100
+bytes, or one bit for every eight opaque pixels when it is too small for
+that (`lsb-layer.md` §4): the same in both modes and for every message. The
+stream is not written into the pixels bit by bit. The sender looks for a
+small set of pixels whose blue value, moved by one, makes a syndrome-trellis
+code yield the stream, and prefers textured places (`lsb-layer.md` §6, §7).
+
+Two modes share the layer:
+
+- **Open mode** (`open-v2.md`): free, no password. The stream starts with
+  the `STEG` marker, a version and a length, and is read in an order anyone
+  can compute.
+- **Stealth mode** (`stealth-v4.md`): Pro, a password both people know. The
+  stream is a random salt, a keyed marker and the encrypted text, read in an
+  order that depends on the password. No marker, no length in clear.
+
+## 2. What it protects
+
+### 2.1 The content
+
+The message is encrypted with AES-256-GCM before it is hidden. The key comes
+from your password through PBKDF2-HMAC-SHA256 with 600 000 iterations and a
+random 16-byte salt for each message (`stealth-v4.md` §4). Without the
+password the hidden bytes look random.
+
+**The password is the whole defence.** The format and the app are public, so
+whoever holds a sticker can try passwords as fast as PBKDF2 runs, and
+graphics cards run it quickly. The order the pixels are read in also comes
+from the password, but with a fixed salt (`stealth-v4.md` §3), so that part
+can be prepared once for every Stiger user; each guess then costs one PBKDF2
+run per sticker. A short or reused password turns a saved sticker into a
+readable one; the app colours the password field by strength and refuses
+nothing. For scale: six lowercase letters are about 3 × 10^8 possibilities
+(28 bits), four random words from a list of 7 776 about 4 × 10^15 (52 bits).
+How many guesses a second an attacker manages depends on their hardware; we
+have not measured it†. "Pair in person" avoids the problem: one phone makes
+a random 128-bit password and hands it to the other through two QR codes, so
+nobody invents or types one.
+
+Why PBKDF2 and not Argon2id, which would cost an attacker more per guess:
+PBKDF2 is the only password function in Apple's SDK†, and Argon2id would put
+third-party cryptography into the app and into every reference decoder.
+
+### 2.2 Integrity, and one answer for every failure
+
+The GCM tag covers the encrypted message. Change one hidden bit and the
+check fails. A wrong password, a message that was changed on the way and a
+sticker with no message all get the same answer, on purpose: the screen does
+not show whether a particular sticker holds something you cannot open. A
+reader without Pro gets one status line for every such case, empty stickers
+included.
+
+### 2.3 No app marker in the stream
+
+A stealth message has no magic bytes, no version and no length in clear. It
+is a random salt, a keyed marker that differs for every message, and
+ciphertext (`stealth-v4.md` §2). A scanner that looks for a known signature
+has nothing to match. This is protection against signature scanners, not
+against statistics (§3.1). Stock tools (`zsteg`, `StegExpose`) reported
+nothing on the earlier engines (2026-10-10, `experiment-steganalysis.md`);
+they were not run on this one†.
+
+### 2.4 Open mode
+
+Open mode needs no password. Anyone with Stiger, or with the specification
+and its reference decoder, reads the message. The stream starts with the
+`STEG` marker, which names the app on purpose. An open message also points
+at the encrypted ones next to it: same chat, same app. It is for jokes and
+love notes, never for anything that matters, and the composer says so every
+time it is about to send one.
+
+### 2.5 Which sends carry a message, and how long it is
+
+This one is Stiger's own. Every sticker that leaves through Stiger is
+changed the same way: one with a secret, an open one, and a plain one with
+no message at all, which gets a stream of random bytes.
+
+- **The length is hidden** in stealth mode, up to the 2 KB limit: the stream
+  is the same size whatever you write, so the number of changed pixels does
+  not follow the message.
+- **Whether a sticker holds a secret is hidden** from file size and pixel
+  statistics: an encrypted send and a plain one compress alike because they
+  are made alike, with no padding. An open send is the exception: anyone can
+  decode it and see what it is.
+- **Nothing of the source file travels.** Every carrier is re-drawn and
+  re-encoded on the phone, so the EXIF, location or camera data of a picture
+  you imported does not reach the recipient.
+
+| What was compared | Result | n | Date, record |
+|---|---|---|---|
+| File size, stealth against plain, previous engine | median ratio 1.0000; 0.9992 to 1.0008 for the middle 80 % | 133 stickers | 2026-11-08, `experiment-steganalysis-v2.md` |
+| File size per mode, this engine, synthetic pictures | medians within 0.25 %; two sends of one mode differ by about 1.2 % | 40 sends per mode | 2026-11-10, recorded with the engine change |
+| A trained detector, plain against stealth, previous engine | at chance; a small real effect cannot be ruled out | 133 stickers | 2026-11-04, `experiment-steganalysis.md` |
+
+The comparison on the library has not been repeated on this engine†. The
+price of all this is in §3.1: every Stiger send is a changed sticker, the
+plain ones too.
+
+## 3. What it does not protect
+
+### 3.1 That a sticker carries a message
+
+Stiger hides what a message says, how long it is and which sends carry one.
+It does not hide that a sticker was changed.
+
+**With the original, always.** Put a sent sticker next to the original and
+the changed pixels show, each off by one in blue. The originals are easy to
+find: the library ships in the app, and the drawn emoji come from the system
+font, so anyone with an iPhone can draw them again†. The comparison shows
+that the file went through an embedding tool, not what it says or whether it
+holds a secret.
+
+**Without the original, sometimes.** The engine changes few pixels (a median
+of 3.5 % of the opaque ones on our 133 carriers in a simulation with one
+seed, 11 to 18 % more with the real code, and up to half on the smallest
+drawn emoji) and puts them where the picture has texture. What that buys,
+measured with detectors trained on stickers of the same kind. AUC: 0.5 is a
+coin flip, 1.0 is caught every time (`experiment-steganalysis-v2.md`,
+2026-11-08 to 30).
+
+| Carriers | Test | Result | n |
+|---|---|---|---|
+| All | The textbook tests for LSB changes (chi-square, RS) | flag 0 or 1 sticker, as on untouched pictures | 133 simulated, 24 through the engine |
+| Library stickers | SPAM features, three seeds | AUC 0.54–0.61 | 103, simulated with the real code |
+| Library stickers | A reduced rich model, one seed | 0.55–0.56 | 103, simulated |
+| Textured library stickers | SPAM, one seed | 0.53 | 6, through the engine |
+| The flattest, most saturated library stickers | SPAM, one seed | 0.67–0.70 | 8, through the engine |
+| Library stickers | The full rich model (SCRM), one seed | 0.59–0.63 | 103, simulated with the reference encoder |
+| Drawn emoji | SPAM | 0.99–1.00 | 30 simulated, 10 through the engine |
+| Stickers imported from Telegram | SCRM, one seed | 0.97–0.98 | 1000 from 181 public packs, simulated with the reference encoder |
+| Library stickers after one pass through lossy WebP | SCRM, one seed | 0.81–0.91 | 103, simulated with the reference encoder |
+
+- **A send on a drawn emoji should be treated as detectable.** They are
+  small and flat, and the stream is most or all of what they can hold. They
+  stay as carriers because a library sticker is recognisable as Stiger's on
+  sight, and a drawn emoji is not.
+- **A send on a picture that has been through lossy compression should be
+  treated as detectable too.** That is almost every photo and picture of
+  your own. Such a picture gives away any change of this kind, wherever it
+  is put: the same library stickers went from 0.59–0.63 to 0.81–0.91 after
+  one pass through WebP. Your own pictures and photos were not measured, and
+  we expect the same†; stickers imported from Telegram are stored that way
+  and were measured (the table above).
+- **The library figures come from small detectors and 103 stickers.** A
+  detector trained on far more pictures of this kind should do better†.
+- **A detector sees "a Stiger send", not "a secret"** (§2.5).
+
+Where a detector works, what is lost is the claim "this sticker carries
+nothing", and it is lost for every Stiger send. "Not detected by these
+detectors" is not "safe": if your safety depends on a sticker passing for an
+untouched one, assume it will not.
+
+### 3.2 The size of the message
+
+In stealth mode the size stays hidden up to the 2 KB limit (§2.5). In open
+mode the header states it to anyone who reads the stream.
+
+### 3.3 The file and the "From Stiger" label
+
+A Stiger carrier is an image attachment, not an Apple sticker, and someone
+going through the chat, on the phone or in a backup, can see that with no
+steganalysis:
+
+| What they see | What it tells them |
+|---|---|
+| A PNG in an image bubble where a sticker would be usual; a save button beside a received one; an old one archived as an attachment while the emoji around it stay text | That an app which sends pictures as attachments is in use |
+| An open carrier | That it is Stiger, and the message |
+| A stealth carrier in the same chat as an open one | Probably Stiger too |
+
+On screen a freshly sent carrier is sized to look like Apple's large single
+emoji (matched on one screenshot, 2026-10-08). Two people who import the
+same public pack get the same pixels before anything is hidden, so their
+carriers can be matched across senders; nothing addresses that.
+
+Messages names the app that inserted an attachment: its long-press menu
+carries a "From Stiger" item (seen on iOS 26, 2026-05-06,
+`experiment-from-stiger-tap.md`), and at times a line under the bubble (same
+record). So the chat itself can show which app sent the sticker, even when
+the message inside did not survive. "Copy instead of send" (Pro) lets you
+paste the sticker yourself instead; whether a pasted sticker shows no such
+item has not been checked†.
+
+### 3.4 Transport
+
+Stiger needs the PNG to arrive with every pixel untouched.
+
+| Case | Result | n | Date, record |
+|---|---|---|---|
+| A carrier as an image attachment, one-to-one chat, iPhone 15 Pro Max (iOS 26.6.2) to iPhone 15 Pro (iOS 27.0.1) | sent and received files identical, both read | 2 | 2026-10-10, `experiment-steganalysis.md` |
+| Stealth sends of 3 to 2 048 bytes, iPhone 15 Pro (iOS 27.0.1) to iPhone 12 mini (iOS 18.1) | every text read back exactly; the files were not compared | 6 of 6 in a series, and single sends | 2026-10-14, `experiment-transport-matrix.md` |
+| The same picture through Apple's sticker API | re-encoded to HEIC; the hidden bits are gone | observed | May 2026, `experiment-sticker-transport.md` |
+
+Both successful rows were measured on earlier engines, in one direction
+each; Low Quality Image Mode and Messages in iCloud were not recorded, and
+the "sent" file of the first row is what Messages exports. The file is still
+a PNG attachment written the same way, but the round trip between two phones
+has not been repeated for version 1.0†. This is observed behaviour, not a
+guarantee.
+
+Anything that re-encodes the picture destroys the message: a screenshot,
+saving to Photos and sending from there, forwarding to another platform;
+Messages may also recompress pictures on some routes, such as group chats†.
+Stiger then shows nothing, as for any sticker without a message.
+
+### 3.5 Your phone
+
+- **Saved passwords.** Each chat has its own password, and keeping it is
+  your choice each time ("Save for this chat"). Saved ones sit, with the
+  date each was saved and any name you gave it, in a Keychain item that
+  never leaves this phone: no iCloud Keychain, no move to a new phone with a
+  backup. It sits in a Keychain group that only Stiger and its extension
+  share, so other apps cannot read it; forensic tools on a phone unlocked
+  since it was switched on can†. Switching encryption off does not remove
+  saved passwords; Forget in Settings → Saved Passwords does. Deleting the
+  app leaves the item in place† until Stiger is installed afresh, which
+  wipes it.
+- **The Face ID lock** is off by default. Off, whoever holds the unlocked
+  phone opens every chat that has a saved password by dragging a sticker
+  into Stiger. On, the app asks for Face ID or the phone's passcode first:
+  that stops a person who does not know the passcode, and nobody else. The
+  lock is the app's own check: the Keychain item is not tied to Face ID, and
+  the phone hands it to the app whenever it is unlocked. In version 1.0 the
+  lock also has gaps when it is on: a link into the app opens Saved
+  Passwords and the guide without asking, the About tab opens the guide the
+  same way, and the guide's switch turns the lock off, again without asking.
+  Version 1.0.1 closes them.
+- **Leaving the app.** In version 1.0 nothing covers the screen when you
+  leave: the app switcher keeps a picture of it, a revealed message is still
+  there when you come back, and it can still be open when you use the
+  extension in another chat. Version 1.0.1 covers the reading screen and,
+  with the Face ID lock on, clears the message and locks again (checked in a
+  simulator, 2026-11-15/16; not on a phone†). The composing screen is not
+  covered in either.
+- **Keyboard.** A third-party keyboard with Full Access can send what you
+  type to its developer. Password fields are marked secure, which should
+  bring up the system keyboard†; the message field is an ordinary one.
+- **Drafts.** An unfinished message is kept on the phone for up to 72 hours
+  so that you do not lose it. The text is encrypted with a key that stays in
+  this phone's Keychain; whoever has the unlocked phone and the unlocked app
+  reads it.
+- **Clipboard.** "Copy instead of send" puts the sticker on the pasteboard
+  for you to paste. That copy stays on this phone (Universal Clipboard does
+  not relay it) and has no expiry: it sits there until something replaces
+  it, and other apps on the phone can read it. "Paste instead of drag" uses
+  Messages' own Copy, which Stiger does not control: that copy can reach
+  your other devices through Universal Clipboard† and stays until something
+  replaces it. Dragging never touches the pasteboard.
+- **Spyware and other eyes.** Anything that reads the screen or the keyboard
+  sees the message in clear. So does a person looking over your shoulder, a
+  screenshot the recipient takes, or VoiceOver reading the text aloud. A
+  jailbroken phone protects nothing.
+- **Coercion.** Someone who can make you unlock the phone or say the
+  password gets the messages. There is no decoy password and no hidden
+  second mode.
+
+### 3.6 The recipient's phone and backups
+
+Everything in §3.5 is true of the other phone too, and a careless or
+unfriendly recipient is beyond what an app can fix. The sticker stays in
+both Messages histories and in their backups; in iCloud that means Apple's
+storage, under keys Apple holds unless Advanced Data Protection is on†.
+Saved passwords do not travel with a backup to another phone, but a sticker
+from a backup plus a password learned some other way is a readable message.
+
+### 3.7 Who talks to whom
+
+Stiger changes nothing about the conversation around the sticker: who wrote
+to whom and when is as visible as for any iMessage, and so is the fact that
+two people keep exchanging stickers.
+
+### 3.8 Past messages
+
+There is no forward secrecy: a password that leaks opens every message ever
+sent under it. Changing that would take a key exchange for every message,
+which a sticker cannot carry. Each chat has its own password, so a leak
+costs one chat. If you suspect one, set a new password; it protects what
+comes next and nothing sent before.
+
+### 3.9 Network requests the app makes
+
+Stiger has no server and no accounts, and its code calls no analytics or
+tracking service: it imports Apple's frameworks, nothing else (read
+2026-11-20). Purchases go through Apple's App Store. Beyond that, the app
+itself reaches the network in these cases.
+
+**Importing a Telegram sticker pack** asks Telegram's servers for that pack:
+Telegram sees your IP address and which pack you asked for.
+
+**A map preview reaches Apple Maps only when you ask.** When a revealed text
+holds coordinates (an attached location, `geo:`, or a map link with
+coordinates in it), version 1.0 and every build before it draw a map preview
+at once: Apple's map servers receive the area around the coordinates, from
+the recipient's IP, at the moment of reading, and a tap on the map or on the
+`geo:` link opens the place in a Safari sheet inside Messages. A later
+version shows the coordinates on a card with a "Show map" button and a Copy
+button instead. Nothing is requested before the person agrees: a tap on "Show
+map" and a tap on the `geo:` link in the text ask the same question (owner,
+2026-11-24: one consent for the link and the button). After "Show map"
+Apple's map servers receive the area around the coordinates, from the
+recipient's IP, at that moment; the message itself is not sent. "Always show
+maps" on that question, or the switch in Settings, draws the map as soon as
+a message is read. Copy puts the card's digits on this device's pasteboard
+only (not Universal Clipboard) and sends nothing. Nothing in the reveal opens
+in an in-app browser. Once the map is shown, only the "Open in Maps" button
+hands the place on: a tap on the map or on the `geo:` link does nothing more.
+A Messages extension cannot open another app (`extensionContext.open` always
+opened the containing app, Stypo's measurement on the iPhone 17 simulator,
+iOS 27.0, 2026-11-24), so the button opens Stiger with
+`stiger://map?ll=<lat>,<lon>` and Stiger opens a `maps.apple.com` address it
+builds from those two numbers (`PlaceHopLink`). Stiger shows for a moment on
+the way. The app accepts nothing else on that link, so the hop cannot open an
+address from a message. A map link from Google, Yandex or Waze opens Apple
+Maps at its coordinates, never the sender's address. Any other kind of link
+does nothing.
+
+**Attaching a place talks to Apple too, after the same question.** In that
+later version "Pick on Map" asks the reader's question first, with the same
+"Always show maps" setting; before the answer no map view exists and nothing
+is searched. Once the picker is open it loads Apple's map tiles for the area
+shown, and typing in its search field sends what is typed to Apple. All of
+this comes from the sender's IP. Stiger itself sends the coordinates nowhere:
+they become ordinary text in the hidden message. For a message that *is* a
+place, the area Apple sees after "Show map" is most of what it says; to keep
+a place away from Apple, do not tap "Show map", or send it as plain text, not
+as an attached location or a map link.
+
+**Links in a revealed text.** In version 1.0 the links, phone numbers and
+addresses in a revealed text are detected, and a long press on a detected
+link may load a preview from the sender's address†. Version 1.0.1 shows
+plain text.
+
+## 4. At a glance
+
+### 4.1 Guarantees per mode
+
+|  | Open mode | Stealth mode |
+|---|---|---|
+| Keeps the message unreadable | ❌ | ✅ AES-256-GCM, as strong as the password (§2.1) |
+| Notices any change to the message | ❌ | ✅ GCM tag (§2.2) |
+| No app marker in the hidden stream | ❌ `STEG` | ✅ (§2.3) |
+| Hides the size of the message | ❌ the header states it | ✅ up to the 2 KB limit (§2.5) |
+| Hides that the sticker carries a message | ❌ (§3.1) | ❌ with the original, always; without it, see the table of §3.1 |
+| Hides which app sent it | ❌ (§3.3) | ❌ (§3.3) |
+| Survives iMessage between two iPhones | ✅ measured on earlier engines, not repeated for 1.0 (§3.4) | ✅ same |
+| Survives re-encoding, screenshots | ❌ (§3.4) | ❌ (§3.4) |
+| Protects earlier messages if the password leaks | — | ❌ (§3.8) |
+| Holds on an unlocked or compromised phone | ❌ (§3.5) | ❌ (§3.5) |
+| Hides which sends carry a secret | — | ✅ from size and pixel statistics (§2.5) |
+
+### 4.2 Who sees what
+
+| Who | What they see | What stays protected |
+|---|---|---|
+| **Someone who picks up your unlocked phone** | Stiger among the apps; a chat with stickers sent as pictures; "From Stiger" on a long press (§3.3); every chat with a saved password, if the Face ID lock is off (§3.5) | Stealth messages whose password is not saved |
+| **Someone with a copy of the sticker** (a backup, a forward, the other phone) | Open messages in full. With the original, that the sticker was changed; with a trained detector, the same on drawn emoji and flat art (§3.1). Not which sends are secret, nor how long a message is | Stealth content, as long as the password holds (§2.1) |
+| **Someone with extraction tools and the unlocked phone** | The saved passwords†, so every chat that has one, earlier messages included (§3.5, §3.8); the Messages history | Chats whose password was never saved, as long as it is strong |
+| **Spyware on the phone** | What you see and type | Nothing (§3.5) |
+
+Stiger keeps what a short text says between two iPhones whose owners trust
+each other, and keeps the secret sends from standing out among the others.
+It is not built to make a sticker pass for an untouched one.
+
+### 4.3 When a message goes out in stealth mode
+
+Three things have to hold: Pro, encryption switched on, and a password for
+this chat. Otherwise the message goes out open, and the composer says so
+before you send. The app never changes one of the three to make up for
+another.
+
+- **One password per chat.** A chat is recognised by identifiers that
+  Messages gives the extension. They changed when the app was installed
+  again over itself, and survived a TestFlight update (developer installs on
+  iOS 27.2 and 26.7.2, 2026-11-02; the update on iOS 27.2, 2026-11-03;
+  `experiment-participant-ids.md`). So the link between a saved password and
+  its chat can break, and the app does not rely on it alone.
+- **Reading tries saved passwords.** A reveal tries the chat's own password
+  first, then up to seven other saved ones. So a message under any password
+  saved on your phone can be opened in any chat.
+- **In version 1.0, reading can move a chat to another password.** When a
+  saved password other than the chat's own opens a message, it becomes the
+  chat's password without asking: whoever knows any password saved on your
+  phone can get a chat moved onto it. From version 1.0.1 a read moves
+  nothing: the reading screen says that another saved password opened the
+  message and, in a chat with no password, offers a switch, off by default,
+  to keep it.
+
+## 5. Assumptions and what is unverified
+
+Stiger's claims hold if your password is long and used nowhere else; the
+other person got it in person ("Pair in person") or over a channel you
+trust; neither phone is jailbroken or runs spyware; Apple's cryptography
+(CryptoKit, CommonCrypto, `SecRandomCopyBytes`) is correct and the
+primitives hold; and iMessage keeps delivering the sticker unchanged (§3.4),
+which is observed behaviour, not Apple's promise.
+
+**† Not checked by us.** Recalled, assumed, inferred, or measured for a
+sibling only:
+
+- that iOS keeps Keychain items after an app is deleted, and that extraction
+  tools reach them (§3.5): recalled;
+- that iOS shows its own keyboard for a secure field (§3.5): set in the
+  code, not tested;
+- that Apple's SDK has no password function besides PBKDF2 (§2.1): checked
+  once, against the iOS 27.2 SDK on 2026-11-10, and no record was kept; how
+  fast an attacker guesses: not measured;
+- how iCloud protects Messages and backups (§3.6): recalled, not read at the
+  source;
+- that a local-only pasteboard item stays off Universal Clipboard, and that
+  a copy made in Messages travels through it (§3.5): the first is a flag set
+  in the code, neither was measured;
+- what the app switcher shows on a real phone (§3.5): simulator only;
+- whether a pasted sticker shows no "From Stiger" item (§3.3);
+- that an App Store update keeps the chat identifiers, as a TestFlight
+  update did (§4.3): assumed;
+- a round trip between two phones for the current engine (§3.4), stock
+  scanners on it (§2.3), and the file-size comparison on the library (§2.5);
+- that Messages recompresses pictures on some routes (§3.4): recalled, the
+  routes were not tried;
+- what a long press on a detected link loads inside Messages (§3.9): not
+  measured;
+- that the drawn emoji come out the same on every phone of one iOS version
+  (§3.1): assumed;
+- that a larger or better-trained detector does better (§3.1): expected, not
+  run; no research-grade detector was tried.
+
+## 6. How to verify and where to report
+
+Everything needed to check Stiger's claims about the format is in
+<https://github.com/axlerk/stiger-protocol>:
+
+| File | What it holds |
+|---|---|
+| `lsb-layer.md` | From PNG pixels to a byte stream: which pixels, the reading order, the code |
+| `open-v2.md`, `stealth-v4.md` | The two modes: framing, key derivation, AES-256-GCM |
+| `reference/python/`, `reference/typescript/` | Reference decoders that share no code with the app; the TypeScript one runs in a browser |
+| `test-vectors/` | Stickers, passwords and the expected messages, written by the app's engine |
+
+The app's tests check the engine against the Python reference bit for bit
+and against the same vectors. A decoder written from the specification alone
+can open a sticker from your own chat without Stiger.
+
+Found a gap between this document and the app, or between the app and the
+specification? Open an issue at
+<https://github.com/axlerk/stiger-protocol/issues>. For an attack on the
+format, write first to hello@onegoodman.studio with `[SECURITY]` in the
+subject.
+
+## 7. History
+
+What a holder of old stickers, or of old copies of this document, needs to
+know.
+
+| Builds | Until | What the engine did | What it gave away |
+|---|---|---|---|
+| through 48 (TestFlight beta) | 2026-10-14 | Secret sends rewrote the whole blue bit plane; plain sends were untouched; every file was padded to a common size | Which sends were secret: from the padding (99.2 % balanced accuracy) and from the pixels (98–99 %) |
+| 49–53 (never released) | 2026-11-03 | Every send got a full random bit plane; no padding | That a sticker was changed: a textbook test flagged 133 of 133 |
+| 54–55 (TestFlight) | 2026-11-08 | The same full plane, written by ±1 | The same to a trained detector (AUC 0.995); the textbook tests no longer |
+| 56 onward | now | `open-v2`, `stealth-v4`: a fixed 2 100-byte stream, few changes, placed in texture | §3.1 |
+
+A sticker made by build 55 or earlier does not open in build 56 or later,
+and the other way round: it reads as a sticker with nothing in it. Those
+files are still in people's chats, and they are recognisable by the table
+above. Version 1.0 is build 56; what version 1.0.1 changes is marked where
+it applies (§3.5, §3.9, §4.3).
+
+The measurements behind this table are in `experiment-steganalysis.md`
+(builds through 55) and `experiment-steganalysis-v2.md`.
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| AES-256-GCM | The cipher: encrypts the message and detects any change to it |
+| AUC | A detector's score: 0.5 is a coin flip, 1.0 is caught every time |
+| Carrier | The sticker a message is hidden in |
+| Forward secrecy | A leaked key does not open earlier messages. Stiger does not have it (§3.8) |
+| Least-significant bit | The last bit of a colour value; changing it moves the colour by one step of 255 |
+| Open mode / stealth mode | Without a password, readable by anyone, with Stiger or without it / with a password, encrypted |
+| PBKDF2 | Turns a password into a key, slowly on purpose (RFC 8018) |
+| Plain send | A sticker sent through Stiger with no message; it carries random bytes (§2.5) |
+| Steganalysis | Detecting that something is hidden, without reading it |
+| Stream | The bytes a carrier holds: 2 100, or fewer on a very small sticker |
+| Syndrome-trellis code | A code that lets the sender reach the wanted stream by changing few pixels |

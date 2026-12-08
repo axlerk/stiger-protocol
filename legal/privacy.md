@@ -1,6 +1,6 @@
 # Stiger — Privacy Policy
 
-_Last updated: 29 September 2026_
+_Last updated: 20 November 2026_
 
 Stiger is an iOS app and iMessage extension that hides text or location
 secrets inside sticker images using on-device steganography and
@@ -28,10 +28,9 @@ or to any third party for our own use.
 |---|---|---|
 | Custom sticker images you import | App Group container | No (iOS file protection only) |
 | Drafts of unsent secrets, kept for up to 72 hours | App Group container | Text: yes, with a key kept in this device's Keychain. Sticker image: iOS file protection only |
-| Your password and a saved partner password (if you set them) | iOS Keychain, this device only | Yes (Keychain) |
+| Passwords you choose to save, with the name you give each one and the chats it is for | iOS Keychain, this device only | Yes (Keychain) |
 | App settings (encryption on/off, biometrics on/off, etc.) | App Group `UserDefaults` | No |
 | Sticker tap frequency (for "top used" section) | App Group `UserDefaults` | No |
-| The padded size used for each sticker you send | App Group `UserDefaults` | No |
 
 Deleting the app removes everything in the App Group container. iOS
 keeps Keychain items after an app is deleted; Stiger erases its saved

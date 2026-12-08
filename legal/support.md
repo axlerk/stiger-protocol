@@ -16,12 +16,16 @@ Pro and that password too.
 2. Open Messages → tap the apps drawer → choose Stiger.
 3. Tap a sticker, type your secret (or attach a location), tap
    **Send**, then send the sticker as usual.
-4. (Optional, Pro) Turn on encryption in Stiger's settings and set a
-   password you and your partner already know. Your partner needs Pro
-   as well to read it.
+4. (Optional, Pro) Turn on encryption in Stiger's settings. From then
+   on the screen where you type the secret has a password field: type
+   a password you and your partner already know, or agree a new one
+   face to face with **Pair in Person** in settings. Your partner
+   needs Pro as well to read it.
 5. To read it, the recipient opens Stiger in Messages, touches and
    holds the sticker in the conversation, and drags it into the
-   Stiger panel.
+   Stiger panel. Where dragging does not work, **Paste instead of
+   drag** in Stiger's settings lets them copy the sticker and paste
+   it instead.
 
 For a deeper walkthrough of the cryptography, the wire format, and
 independent reference decoders in Python and TypeScript, see
