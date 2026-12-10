@@ -35,7 +35,7 @@ one. It does not hide that a sticker was changed**
 | [`open-v2.md`](open-v2.md) | Open mode: public, no privacy. |
 | [`stealth-v4.md`](stealth-v4.md) | Stealth mode: framing and cryptography. The mode that protects messages. |
 | [`open-v1.md`](open-v1.md), [`stealth-v3.md`](stealth-v3.md) | **Superseded.** The formats of the TestFlight beta, kept as history; no decoder reads them. |
-| [`reference/python/`](reference/python/) | Reference decoder and encoder; no code shared with the app. |
+| [`reference/python/`](reference/python/) | Reference decoder, written from the spec alone; an encoder and an embedding simulator whose cost map is ported from the app. |
 | [`reference/typescript/`](reference/typescript/) | Reference decoder for browsers and Node; the site's demo runs it. |
 | [`test-vectors/`](test-vectors/) | Stickers, passwords and the expected text, written by the app's engine. |
 

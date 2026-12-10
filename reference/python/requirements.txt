@@ -1,5 +1,4 @@
 Pillow>=10.0
 cryptography>=42.0
-# the encoder only:
+# the encoder and the simulator only:
 numpy>=1.26
-scipy>=1.11

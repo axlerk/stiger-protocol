@@ -187,24 +187,23 @@ that the file went through an embedding tool, not what it says or whether it
 holds a secret.
 
 **Without the original, sometimes.** The engine changes few pixels (a median
-of 3.5 % of the opaque ones on our 133 carriers in a simulation with one
-seed, 11 to 18 % more with the real code, and up to half on the smallest
-drawn emoji) and puts them where the picture has texture. What that buys,
+of 3.9 % of the opaque ones on our 133 carriers, the same in the app and in
+our simulation, and up to half on the smallest drawn emoji) and puts them where the picture has texture. What that buys,
 measured with detectors trained on stickers of the same kind. AUC: 0.5 is a
 coin flip, 1.0 is caught every time (`experiment-steganalysis-v2.md`,
-2026-11-08 to 30).
+2026-11-08 to 30; `experiment-steganalysis-exact-costs.md`, 2026-12-09).
 
 | Carriers | Test | Result | n |
 |---|---|---|---|
 | All | The textbook tests for LSB changes (chi-square, RS) | flag 0 or 1 sticker, as on untouched pictures | 133 simulated, 24 through the engine |
-| Library stickers | SPAM features, three seeds | AUC 0.54–0.61 | 103, simulated with the real code |
-| Library stickers | A reduced rich model, one seed | 0.55–0.56 | 103, simulated |
+| Library stickers | SPAM features, three seeds | AUC 0.55–0.57 | 103, simulated with the app's costs |
+| Library stickers | A reduced rich model, one seed | 0.53–0.55 | 103, simulated with the app's costs |
 | Textured library stickers | SPAM, one seed | 0.53 | 6, through the engine |
 | The flattest, most saturated library stickers | SPAM, one seed | 0.67–0.70 | 8, through the engine |
-| Library stickers | The full rich model (SCRM), one seed | 0.59–0.63 | 103, simulated with the reference encoder |
+| Library stickers | The full rich model (SCRM), three seeds | 0.57–0.62 | 103, simulated with the app's costs |
 | Drawn emoji | SPAM | 0.99–1.00 | 30 simulated, 10 through the engine |
-| Stickers imported from Telegram | SCRM, one seed | 0.97–0.98 | 1000 from 181 public packs, simulated with the reference encoder |
-| Library stickers after one pass through lossy WebP | SCRM, one seed | 0.81–0.91 | 103, simulated with the reference encoder |
+| Stickers imported from Telegram | SCRM, one seed | 0.97–0.98 | 1000 from 181 public packs, simulated with the app's costs |
+| Library stickers after one pass through lossy WebP | SCRM, one seed | 0.83–0.90 | 103, simulated with the app's costs |
 
 - **A send on a drawn emoji should be treated as detectable.** They are
   small and flat, and the stream is most or all of what they can hold. They
@@ -213,7 +212,7 @@ coin flip, 1.0 is caught every time (`experiment-steganalysis-v2.md`,
 - **A send on a picture that has been through lossy compression should be
   treated as detectable too.** That is almost every photo and picture of
   your own. Such a picture gives away any change of this kind, wherever it
-  is put: the same library stickers went from 0.59–0.63 to 0.81–0.91 after
+  is put: the same library stickers went from 0.57–0.62 to 0.83–0.90 after
   one pass through WebP. Your own pictures and photos were not measured, and
   we expect the same†; stickers imported from Telegram are stored that way
   and were measured (the table above).
@@ -511,8 +510,11 @@ Everything needed to check Stiger's claims about the format is in
 | `reference/python/`, `reference/typescript/` | Reference decoders that share no code with the app; the TypeScript one runs in a browser |
 | `test-vectors/` | Stickers, passwords and the expected messages, written by the app's engine |
 
-The app's tests check the engine against the Python reference bit for bit
-and against the same vectors. A decoder written from the specification alone
+The app's tests check the engine's syndrome-trellis code against the Python
+reference bit for bit, and the whole engine against the same vectors. The
+Python reference encoder and our simulator place their changes with a port
+of the app's cost function; a test holds that port to the app's costs, byte
+for byte, on the vectors and on four library stickers. A decoder written from the specification alone
 can open a sticker from your own chat without Stiger.
 
 Found a gap between this document and the app, or between the app and the

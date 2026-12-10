@@ -16,8 +16,8 @@ Usage:
     python stiger_encode.py in.png out.png --message 'hello' --password 'pw'     # stealth-v4
     python stiger_encode.py in.png out.png                                       # plain send
 
-Deps: Pillow, cryptography, numpy, scipy (scipy only for the cost map's
-nearest-eligible fill).
+Deps: Pillow, cryptography, numpy. The cost map is the app's own, ported in
+stiger_sim.app_hill_cost (equal to StigerCore/HILLCost.swift byte for byte).
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ from typing import Optional
 import numpy as np
 from PIL import Image
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from scipy import ndimage
 
 import stiger_decode as D
 from stiger_transport import (H_BITS, block_width, cover_from_rgba, permutation, stream_size,
@@ -78,25 +77,6 @@ def stealth_stream(payload: bytes, password: str, s_bytes: int) -> bytes:
     stream = header + sealed
     assert len(stream) == s_bytes
     return stream
-
-
-# ---------------------------------------------------------------------------
-# Cost map (lsb-layer.md §7, informative): HILL on the blue channel.
-# ---------------------------------------------------------------------------
-
-KB = np.array([[-1, 2, -1], [2, -4, 2], [-1, 2, -1]], float)
-
-
-def hill_cost(blue: np.ndarray, eligible: np.ndarray) -> np.ndarray:
-    """HILL (Li, Wang, Huang, Li 2014); non-eligible pixels filled from the nearest eligible one."""
-    x = blue.astype(float)
-    if not eligible.all():
-        idx = ndimage.distance_transform_edt(~eligible, return_distances=False, return_indices=True)
-        x = x[idx[0], idx[1]]
-    residual = np.abs(ndimage.convolve(x, KB, mode="reflect"))
-    rho = 1.0 / (ndimage.uniform_filter(residual, 3, mode="reflect") + 1e-10)
-    rho = ndimage.uniform_filter(rho, 15, mode="reflect")
-    return rho
 
 
 # ---------------------------------------------------------------------------
@@ -167,12 +147,12 @@ def embed(rgba: bytes, width: int, height: int, stream: bytes, perm_key: bytes,
         raise ValueError("stream is not the carrier's stream size")
     pi = np.asarray(permutation(perm_key, n))
     raw = np.frombuffer(bytes(rgba), np.uint8).reshape(height, width, 4).copy()
-    blue = raw[..., 2]
     eligible = raw[..., 3] == 255
     offsets = np.asarray(cover.blue_offsets)
     blue_flat = raw.reshape(-1)[offsets]                     # blue of cover element i
     x_walk = (blue_flat[pi] & 1).astype(np.uint8)
-    rho_walk = hill_cost(blue, eligible)[eligible][pi]
+    from stiger_sim import app_hill_cost                     # imported here: stiger_sim imports this module
+    rho_walk = app_hill_cost(raw)[eligible][pi].astype(np.float64)
     y_walk = stc_embed(x_walk, rho_walk, np.asarray(unpack_bits(stream), np.uint8))
     flip = y_walk != x_walk
     # +-1 matching with a random sign, forced at 0 and 255 (lsb-layer.md §2).
