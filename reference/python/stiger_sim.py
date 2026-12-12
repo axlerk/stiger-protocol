@@ -14,9 +14,9 @@ and needs no password or message.
 What it reproduces exactly (checked by `test_stiger_sim.py`):
   - the eligible pixels (alpha == 255), the stream size and the walk (§3-§5);
   - the cost map: `app_hill_cost` is a float32 port of the app's
-    `StigerCore/HILLCost.swift` (chessboard nearest-fill in the app's queue order,
-    float32 arithmetic in the app's order); its output equals the Swift code's
-    byte for byte on the test vectors;
+    `engine/Sources/StigerEngine/HILLCost.swift` (chessboard nearest-fill in
+    the app's queue order, float32 arithmetic in the app's order); its output
+    equals the Swift code's byte for byte on the test vectors;
   - the Viterbi search (`stiger_encode.stc_embed`, equal to the app's STC bit for
     bit on the same costs), so for one stream and walk the set of changed pixels is
     the app's set.

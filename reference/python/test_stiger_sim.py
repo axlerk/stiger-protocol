@@ -3,8 +3,9 @@
 """Tests for stiger_sim.py. Run: python test_stiger_sim.py [path/to/test-vectors]
 
 The cost hashes below are SHA-256 of the float32 costs (eligible pixels, row-major)
-that the app's StigerCore/HILLCost.swift computes on each test-vector PNG, from a
-native `swiftc -O` build of that file (2026-12-09). Matching them means the
+that the app's HILLCost.swift (engine/Sources/StigerEngine/ since 2026-12-10)
+computes on each test-vector PNG, from a native `swiftc -O` build of that file
+(2026-12-09). Matching them means the
 simulator picks its changes from the same cost map as the app.
 """
 

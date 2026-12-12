@@ -17,7 +17,7 @@ Usage:
     python stiger_encode.py in.png out.png                                       # plain send
 
 Deps: Pillow, cryptography, numpy. The cost map is the app's own, ported in
-stiger_sim.app_hill_cost (equal to StigerCore/HILLCost.swift byte for byte).
+stiger_sim.app_hill_cost (equal to engine/Sources/StigerEngine/HILLCost.swift byte for byte).
 """
 
 from __future__ import annotations

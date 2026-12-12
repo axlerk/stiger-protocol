@@ -231,8 +231,9 @@ A short rationale, so reviewers do not have to reverse-engineer intent:
 
 ## 7. Reference
 
-Swift implementation: `StigerCore/StegoMarker.swift` and
-`StigerCore/ImageStegoEngine.swift`.
+Swift implementation until v3 was retired: `StigerCore/StegoMarker.swift` and
+`StigerCore/ImageStegoEngine.swift` (the current engine is in
+`engine/Sources/StigerEngine/`).
 
 Reference Python decoder, written from this document only:
 [`reference/python/stiger_decode.py`](reference/python/stiger_decode.py).

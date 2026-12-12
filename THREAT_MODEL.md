@@ -1,9 +1,11 @@
 # Stiger — Threat Model
 
-**Status:** version 1.0 (build 56), approved by App Review and not yet
-released. The text describes that build and says, in the place where it
-matters, what version 1.0.1 changes. Formats: `open-v2` and `stealth-v4`;
-earlier builds are in §7. Last checked against the code on 2026-11-20.
+**Status:** released. Version 1.0 (build 56) went on the App Store on
+2026-12-07, version 1.0.3 (build 60) on 2026-12-11. The text describes
+version 1.0 and says, in the place where it matters, what later versions
+change. Formats: `open-v2` and `stealth-v4`; earlier builds are in §7. Last
+checked against the code on 2026-11-20; on 2026-12-11 only this status and
+the clipboard paragraph were brought up to date.
 
 This document says what Stiger protects, what it does not, and how we know.
 Read it before you trust the app with anything that matters.
@@ -316,8 +318,8 @@ Stiger then shows nothing, as for any sticker without a message.
 - **Clipboard.** "Copy instead of send" puts the sticker on the pasteboard
   for you to paste. That copy stays on this phone (Universal Clipboard does
   not relay it) and expires after two minutes; until then other apps on the
-  phone can read it. Versions up to 1.0.1 set no expiry. "Paste instead of drag" uses
-  Messages' own Copy, which Stiger does not control: that copy can reach
+  phone can read it. Versions up to 1.0.1 set no expiry. Reading by Paste in the ••• menu
+  starts with Messages' own Copy, which Stiger does not control: that copy can reach
   your other devices through Universal Clipboard† and stays until something
   replaces it. Dragging never touches the pasteboard.
 - **Spyware and other eyes.** Anything that reads the screen or the keyboard

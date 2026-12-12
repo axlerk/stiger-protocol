@@ -230,10 +230,10 @@ reviewer knows what the engine is doing.
 
 ## 9. Reference
 
-The Swift engine that defines this layer lives in
-`StigerCore/ImageStegoEngine.swift` (`opaqueIndices`, `applyByMatching`),
-`StigerCore/STC.swift` (the code) and `StigerCore/HILLCost.swift` (the
-encoder's cost). The reference Python decoder in
+The Swift engine that defines this layer lives in `engine/Sources/StigerEngine/`:
+`StigerCodec.swift` (`eligibleIndices`, `applyByMatching`), `Walk.swift`
+(the walk, §5), `STC.swift` (the code) and `HILLCost.swift` (the encoder's
+cost). The reference Python decoder in
 [`reference/python/stiger_decode.py`](reference/python/stiger_decode.py)
 re-implements the read path independently; the TypeScript one in
 [`reference/typescript/`](reference/typescript/) mirrors it.

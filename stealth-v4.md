@@ -211,8 +211,9 @@ A short rationale, so reviewers do not have to reverse-engineer intent:
 
 ## 7. Reference
 
-Swift implementation: `StigerCore/StegoMarker.swift`,
-`StigerCore/ImageStegoEngine.swift` and `StigerCore/STC.swift`.
+Swift implementation, in `engine/Sources/StigerEngine/`: `StegoMarker.swift`
+(the header), `EngineCrypto.swift` (PBKDF2 and AES-GCM), `Walk.swift` (the
+password-keyed walk), `StigerCodec.swift` and `STC.swift`.
 
 Reference Python decoder, written from this document and
 [`lsb-layer.md`](lsb-layer.md) only:
