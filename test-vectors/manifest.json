@@ -71,6 +71,29 @@
       "png" : "stealth-with-transparent-border.png",
       "stream_bytes" : 2100,
       "submatrix_width" : 3
+    },
+    {
+      "carrier_size" : "192x192 textured disc with an antialiased edge",
+      "eligible_pixels" : 24360,
+      "mode" : "open",
+      "name" : "open-antialiased-edge",
+      "notes" : "A textured disc whose edge fades over 8 px through alpha 1-254, transparent outside: only alpha 255 is eligible, so a decoder that takes any semi-transparent pixel walks another cover. Open mode, the public walk.",
+      "plaintext_utf8" : "an antialiased edge: alpha 1-254 is not eligible",
+      "png" : "open-antialiased-edge.png",
+      "stream_bytes" : 2100,
+      "submatrix_width" : 2
+    },
+    {
+      "carrier_size" : "192x192 textured disc with an antialiased edge",
+      "eligible_pixels" : 24360,
+      "mode" : "stealth",
+      "name" : "stealth-antialiased-edge",
+      "notes" : "The same edge in stealth mode, the password's walk.",
+      "password" : "correct horse battery staple",
+      "plaintext_utf8" : "an antialiased edge: alpha 1-254 is not eligible",
+      "png" : "stealth-antialiased-edge.png",
+      "stream_bytes" : 2100,
+      "submatrix_width" : 2
     }
   ]
 }

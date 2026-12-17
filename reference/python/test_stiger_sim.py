@@ -6,7 +6,9 @@ The cost hashes below are SHA-256 of the float32 costs (eligible pixels, row-maj
 that the app's HILLCost.swift (engine/Sources/StigerEngine/ since 2026-12-10)
 computes on each test-vector PNG, from a native `swiftc -O` build of that file
 (2026-12-09). Matching them means the
-simulator picks its changes from the same cost map as the app.
+simulator picks its changes from the same cost map as the app. The two
+antialiased-edge hashes (2026-12-12) were computed here and equal the engine
+package's HILLCost on the same PNGs (VectorTests.test_costMaps_matchThePinnedHashes).
 """
 
 import hashlib
@@ -23,8 +25,10 @@ from stiger_transport import permutation, syndrome
 VECTORS = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2] / "test-vectors"
 
 APP_COST_SHA256 = {
+    "open-antialiased-edge": "3c3326f18b6c2fba5fb7307ae28f3b4d8c0634a454ac4f9bf7814dcb9b6b633a",
     "open-hello": "df60596395fcf4c8032ff364191e6827a725b71a06fef6187e4f1433fdcd3cf5",
     "open-textured": "51f20142139551edde07c6e052d16e42268f6c1949981d996b786ac40964c455",
+    "stealth-antialiased-edge": "cc5d8e9fc7211ad9c0db60f4d8b8044607630d31639ef7747f586dbf7baf3b5b",
     "stealth-hello": "ec37c61025f60570866846aab8d72611a1a8b403fd5ed37efd1b0c81b52f01a3",
     "stealth-long-message": "1ff55554edcb4c4f9c7f13f0237a7c02c7620db77e723eaafc8d200cd9a3abbc",
     "stealth-textured": "caaf73d490d4823f39a4f0b4240543b227f1c1572c2afa79e7fdd22ead4dfbb3",
