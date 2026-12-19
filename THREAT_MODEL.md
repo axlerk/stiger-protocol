@@ -450,16 +450,20 @@ another.
   iOS 27.2 and 26.7.2, 2026-11-02; the update on iOS 27.2, 2026-11-03;
   `experiment-participant-ids.md`). So the link between a saved password and
   its chat can break, and the app does not rely on it alone.
-- **Reading tries saved passwords.** A reveal tries the chat's own password
-  first, then up to seven other saved ones. So a message under any password
-  saved on your phone can be opened in any chat.
+- **Reading tries the chat's own password only.** A reveal tries the chat's
+  own password, and reads open mode in the same pass; no other saved
+  password is tried by itself. Another one is tried only when you pick it
+  from "Saved passwords" on the reading screen, one decode per pick. So a
+  message under another saved password opens in any chat after that pick.
 - **In version 1.0, reading can move a chat to another password.** When a
   saved password other than the chat's own opens a message, it becomes the
   chat's password without asking: whoever knows any password saved on your
-  phone can get a chat moved onto it. From version 1.0.1 a read moves
-  nothing: the reading screen says that another saved password opened the
-  message and, in a chat with no password, offers a switch, off by default,
-  to keep it.
+  phone can get a chat moved onto it. In versions 1.0.1 and later a read
+  never moves a chat that has its own password: the reading screen says
+  that another saved password opened the message. In a chat with no
+  password, a saved password you pick from the list and that opens the
+  message becomes the chat's password at once, and a switch under the
+  message, shown on, takes it back.
 
 ## 5. Assumptions and what is unverified
 

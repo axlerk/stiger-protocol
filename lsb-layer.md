@@ -41,6 +41,14 @@ not changed. Setting the bit by replacement (`B = (B & 0xFE) | bit`) gives a
 valid carrier too; it is detectable by the pairs-of-values test, which is why
 the engine does not do it.
 
+One exception, also invisible to decoders: when every opaque pixel of the
+cover (all but 0.1 %) is a colour libwebp's YUV → RGB conversion can output,
+as in any decoded lossy WebP, the engine flips the bit by moving the pixel to
+(Y + 1, U, V) or (Y − 1, U, V) of its own (Y, U, V), whichever changes blue by
+an odd amount. Red and green then move too, and the colour stays one the
+decoder could have produced; a ±1 change of blue alone would leave that set
+about five times in six, which a test with no training reads.
+
 ## 3. Pixel selection
 
 A pixel is **eligible** if and only if its alpha is `0xFF` (fully opaque).
@@ -212,7 +220,9 @@ reviewer knows what the engine is doing.
   filtering so the silhouette edge is not read as texture. A constant cost
   gives a valid carrier that is more detectable; §7 of the experiment doc has
   the numbers.
-- **The flip** is ±1 matching (§2), sign at random, forced at 0 and 255.
+- **The flip** is ±1 matching (§2), sign at random, forced at 0 and 255; on a
+  cover decoded from a lossy WebP, a step of Y (§2, encoder note), with the
+  pixels no step can flip given an effectively infinite cost.
 - **Every send is coded the same way**: a send with no secret embeds `S`
   random bytes under a fresh random `permKey`; an open send embeds its frame
   under the public key; a stealth send embeds its stream under the password's
@@ -231,7 +241,8 @@ reviewer knows what the engine is doing.
 ## 9. Reference
 
 The Swift engine that defines this layer lives in `engine/Sources/StigerEngine/`:
-`StigerCodec.swift` (`eligibleIndices`, `applyByMatching`), `Walk.swift`
+`StigerCodec.swift` (`eligibleIndices`, `applyByMatching`,
+`applyByLatticeStep`), `WebPLattice.swift` (the lossy-WebP step), `Walk.swift`
 (the walk, §5), `STC.swift` (the code) and `HILLCost.swift` (the encoder's
 cost). The reference Python decoder in
 [`reference/python/stiger_decode.py`](reference/python/stiger_decode.py)
