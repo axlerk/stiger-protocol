@@ -279,6 +279,20 @@ saving to Photos and sending from there, forwarding to another platform;
 Messages may also recompress pictures on some routes, such as group chats†.
 Stiger then shows nothing, as for any sticker without a message.
 
+**SMS, MMS and RCS.** Stiger works only where Messages uses iMessage. When a
+chat falls back to SMS/MMS or RCS (green bubbles: the other person has no iMessage or has
+not turned it on, or "Send as SMS" steps in when iMessage is unavailable), the
+sticker leaves as an MMS through the mobile carrier, or over RCS where both
+sides use it; neither route was measured with Stiger. MMS has no end-to-end
+encryption, so the carrier gets the picture, and carriers commonly shrink or
+re-encode MMS images†, which destroys the message. A password still keeps the
+text from the carrier if the picture arrives untouched; that it arrives
+untouched should not be expected. Seen on 2026-12-20: an MMS picture from a
+contact who had not turned on iMessage arrived on an iPhone as the raw text of
+the message's layout file (SMIL) instead of the image. To stay on iMessage,
+check that the bubbles are blue, and turn off "Send as SMS" in Settings →
+Apps → Messages.
+
 ### 3.5 Your phone
 
 - **Saved passwords.** Each chat has its own password, and keeping it is
@@ -497,6 +511,8 @@ sibling only:
   scanners on it (§2.3), and the file-size comparison on the library (§2.5);
 - that Messages recompresses pictures on some routes (§3.4): recalled, the
   routes were not tried;
+- that carriers shrink or re-encode MMS pictures (§3.4): recalled; no
+  Stiger sticker was sent over MMS;
 - what a long press on a detected link loads inside Messages (§3.9): not
   measured;
 - that the drawn emoji come out the same on every phone of one iOS version
